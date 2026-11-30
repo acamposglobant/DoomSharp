@@ -64,14 +64,24 @@ public sealed class SceneRenderer
     /// </summary>
     public void RenderPlayerView(int viewX, int viewY, int viewZ, uint viewAngle, SpriteDef[] sprites)
     {
+        RenderPlayerView(viewX, viewY, viewZ, viewAngle, sprites, fixedColormap: 0, extraLight: 0);
+    }
+
+    /// <summary>
+    /// R_RenderPlayerView with the view player's <c>fixedcolormap</c>
+    /// and <c>extralight</c> (R_SetupFrame reads them from the player,
+    /// r_main.c:842-862).
+    /// </summary>
+    public void RenderPlayerView(int viewX, int viewY, int viewZ, uint viewAngle, SpriteDef[] sprites, int fixedColormap, int extraLight)
+    {
         if (Log.IsEnabled(LogEventLevel.Verbose))
         {
-            Log.Verbose("RenderPlayerView(x={ViewX} y={ViewY} z={ViewZ} angle={Angle})",
-                viewX, viewY, viewZ, viewAngle);
+            Log.Verbose("RenderPlayerView(x={ViewX} y={ViewY} z={ViewZ} angle={Angle} fixedcm={FixedCm} extra={Extra})",
+                viewX, viewY, viewZ, viewAngle, fixedColormap, extraLight);
         }
 
         // R_SetupFrame (r_main.c:795-863)
-        View.SetupFrame(viewX, viewY, viewZ, viewAngle, 0, 0);
+        View.SetupFrame(viewX, viewY, viewZ, viewAngle, fixedColormap, extraLight);
 
         // Clear buffers (r_main.c:874-878).
         Bsp.ClearClipSegs();

@@ -56,7 +56,7 @@ lines.push(`    /// <summary>states[] — sprite, frame, tics, action, nextstate
 lines.push(`    public static readonly StateDef[] States =`);
 lines.push(`    [`);
 for (const s of states) {
-  lines.push(`        new(${s.sprite}, ${s.frame}, ${s.tics}, StateAction.${s.action === "null" ? "None" : s.action}, ${s.next}),`);
+  lines.push(`        new(${s.sprite}, ${s.frame}, ${s.tics}, StateAction.${s.action === "null" ? "None" : s.action}, ${s.next}, ${s.misc1 ?? 0}, ${s.misc2 ?? 0}),`);
 }
 lines.push(`    ];`);
 lines.push(``);
@@ -77,7 +77,7 @@ lines.push(actionEnum);
 lines.push(`}`);
 lines.push(``);
 lines.push(`/// <summary>state_t (info.h:1147-1160).</summary>`);
-lines.push(`public readonly record struct StateDef(int Sprite, int Frame, int Tics, StateAction Action, int NextState);`);
+lines.push(`public readonly record struct StateDef(int Sprite, int Frame, int Tics, StateAction Action, int NextState, int Misc1, int Misc2);`);
 lines.push(``);
 lines.push(`/// <summary>mobjinfo_t (info.h:1305-1340).</summary>`);
 lines.push(`public readonly record struct MobjInfo(`);

@@ -48,6 +48,14 @@ public static partial class MapObject
         // set subsector and/or block links
         SetThingPosition(mobj);
 
+        // p_mobj.c: floorz/ceilingz come from the spawn subsector's
+        // sector — including for MF_NOSECTOR things (boss targets,
+        // spawn shots), which are not linked into the sector lists.
+        if (mobj.SectorIndex < 0)
+        {
+            mobj.SectorIndex = SubsectorSector(
+                Array.IndexOf(Level!.Subsectors, mobj.SubSector));
+        }
         mobj.FloorZ = Level!.Sectors[mobj.SectorIndex].FloorHeight;
         mobj.CeilingZ = Level.Sectors[mobj.SectorIndex].CeilingHeight;
 
@@ -92,25 +100,94 @@ public static partial class MapObject
         // unlink from sector and block lists
         UnsetThingPosition(mobj);
 
-        // stop any playing sound — audio hookup in a later slice
+        // stop any playing sound
+        GameContext.StopSoundAt(SoundOriginOf(mobj));
 
         // free block
         Thinker.RemoveThinker(mobj);
     }
 
-    /// <summary>P_SpawnPlayer (p_mobj.c:340-400).</summary>
-    public static void SpawnPlayer(MapThing mthing)
+    /// <summary>
+    /// P_SpawnPlayer (p_mobj.c:640-700). Called when a player is spawned
+    /// on the level. Most of the player structure stays unchanged between
+    /// levels. The player object comes from <see cref="GameContext.Players"/>
+    /// (players[mthing->type-1]); when the host has not registered one
+    /// yet the mobj is still spawned and returned for later wiring.
+    /// ST_Start/HU_Start (status bar / HUD) are out of scope.
+    /// </summary>
+    public static Mobj? SpawnPlayer(MapThing mthing)
     {
         Log.Verbose("SpawnPlayer(type={Type}, x={X}, y={Y})", mthing.Type, mthing.X, mthing.Y);
 
+        int playerNum = mthing.Type - 1;
+
+        // not playing?
+        if (!GameContext.PlayerInGame[playerNum])
+        {
+            return null;
+        }
+
+        var p = GameContext.Players[playerNum];
+
+        if (p is not null && p.PlayerState == PlayerState.Reborn)
+        {
+            p.Reborn();
+        }
+
         int x = mthing.X << FixedPoint.FracBits;
         int y = mthing.Y << FixedPoint.FracBits;
-
         var mobj = SpawnMobj(x, y, OnFloorZ, (int)MobjType.Player);
 
-        mobj.Angle += (uint)((int)AngleTables.Ang45 * (mthing.Angle / 45));
-        mobj.Player = null; // wired by the caller (Player.Mobj = mobj)
+        // set color translations for player sprites
+        if (mthing.Type > 1)
+        {
+            mobj.Flags |= (uint)(mthing.Type - 1) << MobjFlags.TransShift;
+        }
+
+        mobj.Angle = AngleTables.Ang45 * (uint)(mthing.Angle / 45);
+
+        if (p is not null)
+        {
+            WirePlayer(p, mobj);
+        }
+
         mobj.SyncVisual();
+        return mobj;
+    }
+
+    /// <summary>
+    /// The player/mobj linkage half of P_SpawnPlayer (p_mobj.c:672-693):
+    /// usable by hosts that create the Player object after the map things
+    /// were spawned.
+    /// </summary>
+    public static void WirePlayer(Player p, Mobj mobj)
+    {
+        Log.Verbose("WirePlayer(index={Index})", p.Index);
+
+        mobj.Player = p;
+        mobj.Health = p.Health;
+
+        p.Mo = mobj;
+        p.PlayerState = PlayerState.Live;
+        p.Refire = 0;
+        p.Message = null;
+        p.DamageCount = 0;
+        p.BonusCount = 0;
+        p.ExtraLight = 0;
+        p.FixedColormap = 0;
+        p.ViewHeight = Player.ViewHeightConst;
+
+        // setup gun psprite
+        PlayerWeapon.SetupPsprites(p);
+
+        // give all cards in death match mode
+        if (Deathmatch)
+        {
+            for (int i = 0; i < WeaponTables.NumCards; i++)
+            {
+                p.Cards[i] = true;
+            }
+        }
     }
 }
 

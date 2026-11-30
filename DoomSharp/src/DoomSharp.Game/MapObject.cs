@@ -1,12 +1,14 @@
 using DoomSharp.Core;
 using DoomSharp.Data;
 using Serilog;
+using Serilog.Events;
 
 namespace DoomSharp.Game;
 
 /// <summary>
 /// Port of p_mobj.c (part 1): constants, globals, and state transitions.
-/// Movement is in MapObjectMovement.cs; spawning is in MapObjectSpawn.cs.
+/// Movement is in MapObjectMovement.cs; spawning is in MapObjectSpawn.cs;
+/// missiles and teleport moves are in MapObjectCombat.cs.
 /// </summary>
 public static partial class MapObject
 {
@@ -33,11 +35,18 @@ public static partial class MapObject
     /// <summary>FLOATSPEED (p_local.h:58).</summary>
     public const int FloatSpeed = 4 * FixedPoint.FracUnit;
 
-    /// <summary>GRAVITY (p_mobj.c:110 region — GRAVITY = FRACUNIT).</summary>
+    /// <summary>GRAVITY (p_local.h / p_mobj.c — GRAVITY = FRACUNIT).</summary>
     public const int Gravity = FixedPoint.FracUnit;
 
     /// <summary>ITEMQUESIZE (p_mobj.c:536).</summary>
     public const int ItemQueSize = 32;
+
+    /// <summary>
+    /// Safety limit on zero-tic state chaining (user-approved deviation):
+    /// a malformed state graph whose states all have tics == 0 would spin
+    /// forever in the C; here it is fatal per ADR-002.
+    /// </summary>
+    public const int MaxZeroTicChain = 1000;
 
     // Item respawn queue (p_mobj.c:535-539).
     public static readonly MapThing[] ItemRespawnQueue = new MapThing[ItemQueSize];
@@ -94,12 +103,30 @@ public static partial class MapObject
     {
     }
 
-    /// <summary>P_SetMobjState (p_mobj.c:55-90).</summary>
+    /// <summary>
+    /// P_SetMobjState (p_mobj.c:55-90) — sets the state, calls the
+    /// action function (p_mobj.c:429-436 in the "modified handling"
+    /// comment of the original) and chains through zero-tic states
+    /// exactly like the C's <c>while (!mobj->tics)</c>. Returns true if
+    /// the mobj is still present.
+    /// </summary>
+    /// <remarks>
+    /// Deviations (user-approved): the re-entrant <c>Removed</c> check
+    /// returns false when the action removed the mobj (the C would keep
+    /// writing into freed zone memory), and chains longer than
+    /// <see cref="MaxZeroTicChain"/> steps are fatal instead of hanging.
+    /// </remarks>
     public static bool SetMobjState(Mobj mobj, int state)
     {
+        if (Log.IsEnabled(LogEventLevel.Verbose))
+        {
+            Log.Verbose("SetMobjState(type={Type}, state={State})", mobj.Type, state);
+        }
+
+        int steps = 0;
         do
         {
-            if (state == 0)      // S_NULL
+            if (state == PlayerStates.Null)      // S_NULL
             {
                 mobj.State = default;
                 mobj.StateIndex = 0;
@@ -114,23 +141,41 @@ public static partial class MapObject
             mobj.Sprite = st.Sprite;
             mobj.Frame = st.Frame;
 
-            // Action functions are DOOM-021b; the state loop's
-            // `while (!mobj->tics)` is preserved.
+            // Modified handling: call action functions when the state is set.
+            if (st.Action != StateAction.None)
+            {
+                StateActionDispatcher.RunMobjAction(mobj);
+
+                if (mobj.Removed)
+                {
+                    return false;   // action removed the mobj (re-entrant guard)
+                }
+            }
 
             state = st.NextState;
+
+            if (++steps > MaxZeroTicChain)
+            {
+                throw new DoomFatalException(
+                    $"P_SetMobjState: zero-tic state chain exceeded {MaxZeroTicChain} steps (type {mobj.Type}, state {state})");
+            }
         }
         while (mobj.Tics == 0);
 
         return true;
     }
 
-    /// <summary>P_ExplodeMissile (p_mobj.c:95-110).</summary>
+    /// <summary>P_ExplodeMissile (p_mobj.c:95-115).</summary>
     public static void ExplodeMissile(Mobj mo)
     {
+        if (Log.IsEnabled(LogEventLevel.Verbose))
+        {
+            Log.Verbose("ExplodeMissile(type={Type})", mo.Type);
+        }
+
         mo.MomX = mo.MomY = mo.MomZ = 0;
 
-        var info = InfoTables.MobjInfo[mo.Type];
-        SetMobjState(mo, info.DeathState);
+        SetMobjState(mo, InfoTables.MobjInfo[mo.Type].DeathState);
 
         mo.Tics -= PRandom() & 3;
 
@@ -140,5 +185,10 @@ public static partial class MapObject
         }
 
         mo.Flags &= ~MobjFlags.Missile;
+
+        if (mo.Info.DeathSound != 0)
+        {
+            GameContext.StartSoundAt(SoundOriginOf(mo), mo.Info.DeathSound);
+        }
     }
 }

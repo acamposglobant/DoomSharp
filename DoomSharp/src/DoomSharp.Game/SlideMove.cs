@@ -2,6 +2,7 @@ using DoomSharp.Core;
 using DoomSharp.Data;
 using DoomSharp.Rendering;
 using Serilog;
+using Serilog.Events;
 
 namespace DoomSharp.Game;
 
@@ -11,19 +12,21 @@ namespace DoomSharp.Game;
 public static partial class MapObject
 {
     // ---- intercept globals (p_maputl.c:545-550) ----
-    private struct Intercept
+    public struct Intercept
     {
-        public int Frac;        // fixed
+        public int Frac;        // fixed, along trace line
         public bool IsALine;
         public Line? Line;
-    
+        public Mobj? Thing;
     }
 
+    /// <summary>MAXINTERCEPTS (p_local.h).</summary>
     private const int MaxIntercepts = 128;
     private static readonly Intercept[] _intercepts = new Intercept[MaxIntercepts];
     private static int _interceptP;
 
-    internal struct DivLine
+    /// <summary>divline_t (p_local.h:120-126).</summary>
+    public struct DivLine
     {
         public int X, Y, Dx, Dy;
     }
@@ -31,6 +34,12 @@ public static partial class MapObject
     private static DivLine _trace;
     private static bool _earlyOut;
 
+    /// <summary>
+    /// trace (p_maputl.c:547) — the divline of the current P_PathTraverse,
+    /// after the "don't side exactly on a line" adjustment. Read by the
+    /// PTR_* traversers (PTR_ShootTraverse positions puffs with it).
+    /// </summary>
+    public static DivLine Trace => _trace;
 
     // slide globals (p_map.c:620-630)
     private static Mobj _slidemo = null!;
@@ -57,8 +66,9 @@ public static partial class MapObject
 
     /// <summary>
     /// P_InterceptVector (p_maputl.c:231-252) — exact >>8 pre-shifts.
+    /// Returns the fractional intercept point along the first divline.
     /// </summary>
-    internal static int InterceptVector(ref DivLine v2, ref DivLine v1)
+    public static int InterceptVector(ref DivLine v2, ref DivLine v1)
     {
         int den = FixedPoint.FixedMul(v1.Dy >> 8, v2.Dx)
                   - FixedPoint.FixedMul(v1.Dx >> 8, v2.Dy);
@@ -77,13 +87,18 @@ public static partial class MapObject
 
 public static partial class MapObject
 {
-    private const int PtAddLines = 1;
-    private const int PtEarlyOut = 4;
+    public const int PtAddLines = 1;
+    public const int PtAddThings = 2;
+    public const int PtEarlyOut = 4;
 
     /// <summary>MAPBTOFRAC (p_local.h) — MAPBLOCKSHIFT-FRACBITS.</summary>
     private const int MapBToFrac = GameLevel.MapBlockShift - FixedPoint.FracBits;
 
-    /// <summary>PIT_AddLineIntercepts (p_maputl.c:560-620).</summary>
+    /// <summary>
+    /// PIT_AddLineIntercepts (p_maputl.c:560-620). A line is crossed if
+    /// its endpoints are on opposite sides of the trace. Returns false
+    /// (stop) only when earlyout is set and a solid line is hit.
+    /// </summary>
     private static bool AddLineIntercepts(Line ld)
     {
         int s1, s2;
@@ -125,15 +140,81 @@ public static partial class MapObject
             return false;   // stop checking
         }
 
+        // The C writes past intercepts[MAXINTERCEPTS] on overflow
+        // (undefined behavior); managed code drops the excess (documented).
         if (_interceptP < MaxIntercepts)
         {
             _intercepts[_interceptP].Frac = frac;
             _intercepts[_interceptP].IsALine = true;
             _intercepts[_interceptP].Line = ld;
+            _intercepts[_interceptP].Thing = null;
             _interceptP++;
         }
 
-        return true;
+        return true;        // continue
+    }
+
+    /// <summary>
+    /// PIT_AddThingIntercepts (p_maputl.c:626-683): checks a corner to
+    /// corner cross-section of the thing's bounding box for a hit.
+    /// </summary>
+    private static bool AddThingIntercepts(Mobj thing)
+    {
+        bool tracePositive = (_trace.Dx ^ _trace.Dy) > 0;
+
+        int x1, y1, x2, y2;
+
+        // check a corner to corner crossection for hit
+        if (tracePositive)
+        {
+            x1 = thing.X - thing.Radius;
+            y1 = thing.Y + thing.Radius;
+
+            x2 = thing.X + thing.Radius;
+            y2 = thing.Y - thing.Radius;
+        }
+        else
+        {
+            x1 = thing.X - thing.Radius;
+            y1 = thing.Y - thing.Radius;
+
+            x2 = thing.X + thing.Radius;
+            y2 = thing.Y + thing.Radius;
+        }
+
+        int s1 = PointOnDivlineSide(x1, y1, ref _trace);
+        int s2 = PointOnDivlineSide(x2, y2, ref _trace);
+
+        if (s1 == s2)
+        {
+            return true;    // line isn't crossed
+        }
+
+        var dl = new DivLine
+        {
+            X = x1,
+            Y = y1,
+            Dx = x2 - x1,
+            Dy = y2 - y1,
+        };
+
+        int frac = InterceptVector(ref _trace, ref dl);
+
+        if (frac < 0)
+        {
+            return true;    // behind source
+        }
+
+        if (_interceptP < MaxIntercepts)
+        {
+            _intercepts[_interceptP].Frac = frac;
+            _intercepts[_interceptP].IsALine = false;
+            _intercepts[_interceptP].Line = null;
+            _intercepts[_interceptP].Thing = thing;
+            _interceptP++;
+        }
+
+        return true;        // keep going
     }
 
     /// <summary>P_MakeDivline (p_maputl.c:200-210).</summary>
@@ -147,46 +228,70 @@ public static partial class MapObject
         return dl;
     }
 
-    /// <summary>P_PointOnDivlineSide (p_maputl.c:100-140).</summary>
-    private static int PointOnDivlineSide(int x, int y, ref DivLine line)
+    /// <summary>P_PointOnDivlineSide (p_maputl.c:160-200). Returns 0 or 1.</summary>
+    public static int PointOnDivlineSide(int x, int y, ref DivLine line)
     {
         if (line.Dx == 0)
         {
-            return x <= line.X ? 1 : 0;
+            if (x <= line.X)
+            {
+                return line.Dy > 0 ? 1 : 0;
+            }
+
+            return line.Dy < 0 ? 1 : 0;
         }
 
         if (line.Dy == 0)
         {
-            return y <= line.Y ? 0 : 1;
+            if (y <= line.Y)
+            {
+                return line.Dx < 0 ? 1 : 0;
+            }
+
+            return line.Dx > 0 ? 1 : 0;
         }
 
         int dx = x - line.X;
         int dy = y - line.Y;
 
-        // try to quickly resolve the sign
-        if ((line.Dy ^ line.Dx ^ x ^ y) < 0)
+        // try to quickly decide by looking at sign bits
+        if (((line.Dy ^ line.Dx ^ dx ^ dy) & unchecked((int)0x80000000)) != 0)
         {
-            return (line.Dy ^ line.Dx ^ x ^ y) < 0 ? 1 : 0;
+            if (((line.Dy ^ dx) & unchecked((int)0x80000000)) != 0)
+            {
+                return 1;       // (left is negative)
+            }
+
+            return 0;
         }
 
-        int left = FixedPoint.FixedMul(line.Dy >> 8, (x - line.X) >> 8);
+        int left = FixedPoint.FixedMul(line.Dy >> 8, dx >> 8);
         int right = FixedPoint.FixedMul(dy >> 8, line.Dx >> 8);
 
-        return left == right ? 2 : right > left ? 0 : 1;
+        if (right < left)
+        {
+            return 0;           // front side
+        }
+
+        return 1;               // back side
     }
 }
 
 public static partial class MapObject
 {
-    /// <summary>P_TraverseIntercepts (p_maputl.c:683-730) — selection sort by frac.</summary>
+    /// <summary>
+    /// P_TraverseIntercepts (p_maputl.c:690-740): calls the traverser on
+    /// the intercepts in frac order; returns true if it returned true
+    /// for all of them.
+    /// </summary>
     private static bool TraverseIntercepts(Func<Intercept, bool> trav, int maxFrac)
     {
         int count = _interceptP;
+        int inIndex = -1;
 
         while (count-- > 0)
         {
             int dist = int.MaxValue;
-            int inIndex = -1;
             for (int scan = 0; scan < _interceptP; scan++)
             {
                 if (_intercepts[scan].Frac < dist)
@@ -201,25 +306,34 @@ public static partial class MapObject
                 return true;    // checked everything in range
             }
 
-            if (inIndex < 0 || !trav(_intercepts[inIndex]))
+            if (!trav(_intercepts[inIndex]))
             {
-                return false;
+                return false;   // don't bother going farther
             }
 
-            // remove the processed intercept
             _intercepts[inIndex].Frac = int.MaxValue;
         }
-        return true;
+
+        return true;            // everything was traversed
     }
 
-    /// <summary>P_PathTraverse (p_maputl.c:745-880) — lines only.</summary>
-    private static bool PathTraverse(int x1, int y1, int x2, int y2, int flags, Func<Intercept, bool> trav)
+    /// <summary>
+    /// P_PathTraverse (p_maputl.c:750-880): traces a line from x1,y1 to
+    /// x2,y2 calling the traverser for each intercept (lines and/or
+    /// things). Returns true if the traverser returned true for all.
+    /// </summary>
+    public static bool PathTraverse(int x1, int y1, int x2, int y2, int flags, Func<Intercept, bool> trav)
     {
+        if (Log.IsEnabled(LogEventLevel.Verbose))
+        {
+            Log.Verbose("PathTraverse(({X1},{Y1})->({X2},{Y2}), flags={Flags})", x1, y1, x2, y2, flags);
+        }
+
         int partial;
         int xIntercept, yIntercept;
         int mapX, mapY;
         int mapXStep, mapYStep;
-        int xStep = 0, yStep = 0;
+        int xStep, yStep;
 
         _earlyOut = (flags & PtEarlyOut) != 0;
 
@@ -240,26 +354,26 @@ public static partial class MapObject
         _trace.Dx = x2 - x1;
         _trace.Dy = y2 - y1;
 
-        int lx1 = x1 - GameLevel.BlockMapOrgX;
-        int ly1 = y1 - GameLevel.BlockMapOrgY;
-        int xt1 = lx1 >> GameLevel.MapBlockShift;
-        int yt1 = ly1 >> GameLevel.MapBlockShift;
+        x1 -= GameLevel.BlockMapOrgX;
+        y1 -= GameLevel.BlockMapOrgY;
+        int xt1 = x1 >> GameLevel.MapBlockShift;
+        int yt1 = y1 >> GameLevel.MapBlockShift;
 
-        int lx2 = x2 - GameLevel.BlockMapOrgX;
-        int ly2 = y2 - GameLevel.BlockMapOrgY;
-        int xt2 = lx2 >> GameLevel.MapBlockShift;
-        int yt2 = ly2 >> GameLevel.MapBlockShift;
+        x2 -= GameLevel.BlockMapOrgX;
+        y2 -= GameLevel.BlockMapOrgY;
+        int xt2 = x2 >> GameLevel.MapBlockShift;
+        int yt2 = y2 >> GameLevel.MapBlockShift;
 
         if (xt2 > xt1)
         {
             mapXStep = 1;
-            partial = FixedPoint.FracUnit - ((lx1 >> MapBToFrac) & (FixedPoint.FracUnit - 1));
+            partial = FixedPoint.FracUnit - ((x1 >> MapBToFrac) & (FixedPoint.FracUnit - 1));
             yStep = FixedPoint.FixedDiv(y2 - y1, Math.Abs(x2 - x1));
         }
         else if (xt2 < xt1)
         {
             mapXStep = -1;
-            partial = (lx1 >> MapBToFrac) & (FixedPoint.FracUnit - 1);
+            partial = (x1 >> MapBToFrac) & (FixedPoint.FracUnit - 1);
             yStep = FixedPoint.FixedDiv(y2 - y1, Math.Abs(x2 - x1));
         }
         else
@@ -274,13 +388,13 @@ public static partial class MapObject
         if (yt2 > yt1)
         {
             mapYStep = 1;
-            partial = FixedPoint.FracUnit - ((ly1 >> MapBToFrac) & (FixedPoint.FracUnit - 1));
+            partial = FixedPoint.FracUnit - ((y1 >> MapBToFrac) & (FixedPoint.FracUnit - 1));
             xStep = FixedPoint.FixedDiv(x2 - x1, Math.Abs(y2 - y1));
         }
         else if (yt2 < yt1)
         {
             mapYStep = -1;
-            partial = (ly1 >> MapBToFrac) & (FixedPoint.FracUnit - 1);
+            partial = (y1 >> MapBToFrac) & (FixedPoint.FracUnit - 1);
             xStep = FixedPoint.FixedDiv(x2 - x1, Math.Abs(y2 - y1));
         }
         else
@@ -291,7 +405,8 @@ public static partial class MapObject
         }
         xIntercept = (x1 >> MapBToFrac) + FixedPoint.FixedMul(partial, xStep);
 
-        // Step through map blocks.
+        // Step through map blocks. Count is present to prevent a round
+        // off error from skipping the break.
         mapX = xt1;
         mapY = yt1;
 
@@ -300,6 +415,14 @@ public static partial class MapObject
             if ((flags & PtAddLines) != 0)
             {
                 if (!BlockLinesIterator(mapX, mapY, AddLineIntercepts))
+                {
+                    return false;   // early out
+                }
+            }
+
+            if ((flags & PtAddThings) != 0)
+            {
+                if (!BlockThingsIterator(mapX, mapY, AddThingIntercepts))
                 {
                     return false;   // early out
                 }
@@ -337,7 +460,7 @@ public static partial class MapObject
             throw new DoomFatalException("PTR_SlideTraverse: not a line?");
         }
 
-        var li = _bestSlideLine = intercept.Line!;
+        var li = intercept.Line!;
 
         if ((li.Flags & LineDefFlags.TwoSided) == 0)
         {
@@ -371,6 +494,7 @@ public static partial class MapObject
         return true;
     }
 
+    /// <summary>The "isblocking:" label of PTR_SlideTraverse (p_map.c:666-679).</summary>
     private static bool SlideBlocking(Intercept intercept)
     {
         if (intercept.Frac < _bestSlideFrac)
@@ -380,7 +504,7 @@ public static partial class MapObject
             _bestSlideFrac = intercept.Frac;
             _bestSlideLine = intercept.Line!;
         }
-        return true;    // keep going
+        return false;   // stop
     }
 
     /// <summary>P_HitSlideLine (p_map.c:584-630).</summary>
@@ -431,6 +555,11 @@ public static partial class MapObject
     /// <summary>P_SlideMove (p_map.c:687-790) — the exact hitcount==3 stairstep fallback.</summary>
     public static void SlideMove(Mobj mo)
     {
+        if (Log.IsEnabled(LogEventLevel.Verbose))
+        {
+            Log.Verbose("SlideMove(type={Type}, mom=({MomX},{MomY}))", mo.Type, mo.MomX, mo.MomY);
+        }
+
         int hitCount = 0;
 
         _slidemo = mo;

@@ -8,11 +8,14 @@
 // published by the Free Software Foundation.
 //
 // DESCRIPTION:
-//      DOOM-040a interactive smoke test: loads doom1.wad (shareware),
-//      renders E1M1 with the DOOM-030 software renderer, presents the
-//      320x200 indexed framebuffer through the PLAYPAL/gamma RGBA
-//      converter, and lets the user move/turn the camera with the
-//      arrow keys (WASD aliases). ESC quits.
+//      Interactive smoke test: loads doom1.wad (shareware), sets up E1M1
+//      with the DOOM-021 gameplay simulation (things, monsters, weapons,
+//      combat), renders it with the DOOM-030 software renderer and
+//      presents the 320x200 indexed framebuffer through the PLAYPAL/gamma
+//      RGBA converter. Input follows G_BuildTiccmd (g_game.c:240-350):
+//      arrows/WASD move and turn, RShift runs, RCtrl or the left mouse
+//      button fires (BT_ATTACK), SPACE uses (BT_USE), 1-7 change weapon
+//      (BT_CHANGE), ESC quits.
 //
 //-----------------------------------------------------------------------------
 
@@ -155,38 +158,61 @@ var mixBuffer = new short[SoundMixer.BufferSize];
 var listener = new SoundOrigin(0, 0, 0u);
 soundManager.Listener = listener;
 
-// ---- game simulation (DOOM-021a) -------------------------------------------
-// P_SetupLevel-era init: game-side level state, then spawn all map things
-// (P_SpawnMapThing) including the player (P_SpawnPlayer).
+// The gameplay layer plays through S_StartSound (DOOM-021b).
+GameContext.Sound = soundManager;
+
+// ---- game simulation (DOOM-021a/b) ----------------------------------------
+// G_InitNew / P_SetupLevel-era init: game-mode globals, the player slot
+// (PST_REBORN so P_SpawnPlayer runs G_PlayerReborn), game-side level
+// state, then spawn all map things (P_SpawnMapThing) including the player
+// (P_SpawnPlayer wires the mobj and sets up the gun psprite).
 if (level.Things.Length == 0)
 {
     Console.Error.WriteLine("No things found in E1M1");
     return 1;
 }
 
-GameLevel.Init(level);
-MapObject.PRandom = () => random.PRandom();
+GameContext.ResetForNewGame();
+GameContext.GameMode = GameMode.Shareware;
+GameContext.GameEpisode = 1;
+GameContext.GameMap = 1;
 MapObject.GameSkill = SkillKind.Medium;
+MapObject.PRandom = () => random.PRandom();
+MapObject.LevelTime = 0;
+
+var player = new Player { Index = 0, PlayerState = PlayerState.Reborn };
+GameContext.Players[0] = player;
+GameContext.PlayerInGame[0] = true;
+
+GameLevel.Init(level);
 
 // Resolve skyflatnum the way R_InitSkyMap does (r_sky.c:62-66).
 MapObject.SkyFlatNum = textures.FlatNumForName(wad, "F_SKY1");
 
-var player = new Player();
 Thinker.InitThinkers(ref MapObject.ThinkerCap);
 foreach (var thing in level.Things)
 {
     MapObject.SpawnMapThing(thing);
 }
 
-// P_SpawnPlayer created the player mobj (MT_PLAYER is the first thinker);
-// wire the Player object to it.
-var firstMobj = MapObject.ThinkerCap.Next as Mobj;
-firstMobj!.Player = player;
-player.Mo = firstMobj;
-player.ViewHeight = Player.ViewHeightConst;
+if (player.Mo is null)
+{
+    Console.Error.WriteLine("No player 1 start in E1M1");
+    return 1;
+}
 
+Log.Information("Starting game loop — arrows/WASD move, RShift run, RCtrl/LMB fire, SPACE use, 1-7 weapons, ESC quit");
 
-Log.Information("Starting render loop — arrows/WASD to move, SPACE fires, ESC to quit");
+// ---- input state (gamekeydown[] / mousebuttons[], g_game.c:183-190) -------
+var gameKeyDown = new bool[256];
+int mouseButtons = 0;
+int turnHeld = 0;                           // for accelerative turning
+
+// forwardmove[2] / sidemove[2] / angleturn[3] (g_game.c:161-163)
+int[] forwardMove = [0x19, 0x32];
+int[] sideMove = [0x18, 0x28];
+int[] angleTurn = [640, 1280, 320];
+const int SlowTurnTics = 6;
 
 // ---- main loop ------------------------------------------------------------
 while (!host.ShouldClose)
@@ -194,43 +220,128 @@ while (!host.ShouldClose)
     host.PumpEvents();
     host.Poll(queue);
 
-    // Build the tic command from input (the game responder's movement part).
-    var forward = 0;
-    var side = 0; _ = side;
-    var turn = 0;
-
+    // G_Responder (g_game.c:560-575): track key state and mouse buttons.
     while (queue.TryPop(out var ev))
     {
-        if (ev.Type == EventType.KeyDown)
+        switch (ev.Type)
         {
-            switch (ev.Data1)
-            {
-                case DoomKeys.UpArrow or 'w': forward = 1; break;
-                case DoomKeys.DownArrow or 's': forward = -1; break;
-                case DoomKeys.LeftArrow or 'a': turn = -1; break;
-                case DoomKeys.RightArrow or 'd': turn = 1; break;
-                case DoomKeys.Escape:
+            case EventType.KeyDown:
+                if (ev.Data1 == DoomKeys.Escape)
+                {
                     host.Dispose();
                     return 0;
-                case ' ':
-                    // Demo SFX trigger: fire the pistol at the listener.
-                    soundManager.StartSound(listener, SfxId.Pistol);
-                    break;
-            }
+                }
+                if (ev.Data1 < 256)
+                {
+                    gameKeyDown[ev.Data1] = true;
+                }
+                break;
+
+            case EventType.KeyUp:
+                if (ev.Data1 < 256)
+                {
+                    gameKeyDown[ev.Data1] = false;
+                }
+                break;
+
+            case EventType.Mouse:
+                mouseButtons = ev.Data1;
+                break;
         }
     }
 
-    // TicCmd (d_ticcmd.h): forwardmove/sidemove *2048, angleturn <<16.
-    player.Cmd.ForwardMove = (sbyte)(forward * 25);   // run speed
-    player.Cmd.SideMove = 0;
-    player.Cmd.AngleTurn = (short)(turn * 4);         // <<16 in P_MovePlayer
+    // G_BuildTiccmd (g_game.c:240-350), keyboard + mouse-button subset.
+    var cmd = player.Cmd;
+    cmd.ForwardMove = 0;
+    cmd.SideMove = 0;
+    cmd.AngleTurn = 0;
+    cmd.Buttons = 0;
 
-    // P_Ticker: player think + thinkers + leveltime.
-    GameTicker.Ticker(player);
+    bool keyRight = gameKeyDown[DoomKeys.RightArrow] || gameKeyDown['d'];
+    bool keyLeft = gameKeyDown[DoomKeys.LeftArrow] || gameKeyDown['a'];
+    bool keyUp = gameKeyDown[DoomKeys.UpArrow] || gameKeyDown['w'];
+    bool keyDown = gameKeyDown[DoomKeys.DownArrow] || gameKeyDown['s'];
+    int speed = gameKeyDown[DoomKeys.RShift] ? 1 : 0;
 
-    // Render (DOOM-030 pipeline) from the live player mobj.
+    // use two stage accelerative turning on the keyboard
+    if (keyRight || keyLeft)
+    {
+        turnHeld++;
+    }
+    else
+    {
+        turnHeld = 0;
+    }
+    int tspeed = turnHeld < SlowTurnTics ? 2 : speed;
+
+    int forward = 0;
+    int turn = 0;
+
+    if (keyRight)
+    {
+        turn -= angleTurn[tspeed];
+    }
+    if (keyLeft)
+    {
+        turn += angleTurn[tspeed];
+    }
+    if (keyUp)
+    {
+        forward += forwardMove[speed];
+    }
+    if (keyDown)
+    {
+        forward -= forwardMove[speed];
+    }
+
+    // buttons
+    if (gameKeyDown[DoomKeys.RCtrl] || (mouseButtons & 1) != 0)
+    {
+        cmd.Buttons |= TicCmdButtons.Attack;
+    }
+
+    if (gameKeyDown[' '])
+    {
+        cmd.Buttons |= TicCmdButtons.Use;
+    }
+
+    // chainsaw overrides: '1'..'7' select weapons 0..6 (wp_fist..wp_bfg)
+    for (int i = 0; i < WeaponTables.NumWeapons - 1; i++)
+    {
+        if (gameKeyDown['1' + i])
+        {
+            cmd.Buttons |= TicCmdButtons.Change;
+            cmd.Buttons |= (byte)(i << TicCmdButtons.WeaponShift);
+            break;
+        }
+    }
+
+    // sidemove is unused by this keyboard subset (no strafe keys bound);
+    // kept at the C's MAXPLMOVE clamp semantics for forward.
+    int maxPlMove = forwardMove[1];
+    forward = Math.Clamp(forward, -maxPlMove, maxPlMove);
+    _ = sideMove;
+
+    cmd.ForwardMove = (sbyte)forward;
+    cmd.AngleTurn = (short)turn;
+
+    // P_Ticker: player think + thinkers + leveltime/gametic.
+    GameTicker.Ticker();
+
+    // Render (DOOM-030 pipeline) from the live player mobj, with the
+    // player's fixed colormap / gun-flash extralight and the weapon
+    // psprites (R_DrawPlayerSprites).
     var mo = player.Mo!;
-    scene.RenderPlayerView(mo.X, mo.Y, player.ViewZ, mo.Angle, SpriteDefs.Sprites);
+    scene.Sprites.ViewSector = mo.SectorIndex;
+    scene.Sprites.Psprites.Clear();
+    bool shadowWeapon = PlayerTic.IsWeaponShadowDrawn(player);
+    foreach (var psp in player.Psprites)
+    {
+        scene.Sprites.Psprites.Add(new PspriteDraw(psp.StateIndex, psp.Sx, psp.Sy, shadowWeapon));
+    }
+
+    scene.RenderPlayerView(mo.X, mo.Y, player.ViewZ, mo.Angle, SpriteDefs.Sprites,
+        player.FixedColormap, player.ExtraLight);
 
     // Audio: refresh listener, mix one 512-frame block, submit to device.
     listener = new SoundOrigin(mo.X, mo.Y, mo.Angle);

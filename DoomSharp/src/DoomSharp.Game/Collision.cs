@@ -18,11 +18,16 @@ public static partial class MapObject
     private static int _tmY;
     private static readonly int[] _tmBBox = new int[4];
     private static int _tmFloorZ;
+    /// <summary>tmfloorz exposed for A_Move float logic.</summary>
+    public static int TmFloorZValue => _tmFloorZ;
     private static int _tmCeilingZ;
     private static int _tmDropOffZ;
     internal static bool FloatOk;
     private static readonly Line?[] _spechit = new Line?[8];
     private static int _numSpechit;
+    /// <summary>spechit[] / numspechit exposed for P_Move door opening.</summary>
+    public static Line?[] SpechitList => _spechit;
+    public static int NumSpechitValue { get => _numSpechit; set => _numSpechit = value; }
 
     // P_LineOpening results (p_maputl.c:294-297).
     public static int OpenTop;
@@ -301,17 +306,22 @@ public static partial class MapObject
             return true;
         }
 
-        // check for skulls slamming into things
+        // check for skulls slamming into things (p_map.c:291-303)
         if ((tmThing.Flags & MobjFlags.SkullFly) != 0)
         {
-            // damage deferred to the combat slice (P_DamageMobj)
+            int skullDamage = ((PRandom() % 8) + 1) * tmThing.Info.Damage;
+
+            DamageAndPickups.DamageMobj(thing, tmThing, tmThing, skullDamage);
+
             tmThing.Flags &= ~MobjFlags.SkullFly;
             tmThing.MomX = tmThing.MomY = tmThing.MomZ = 0;
+
             SetMobjState(tmThing, InfoTables.MobjInfo[tmThing.Type].SpawnState);
+
             return false;       // stop moving
         }
 
-        // missiles can hit other things
+        // missiles can hit other things (p_map.c:306-345)
         if ((tmThing.Flags & MobjFlags.Missile) != 0)
         {
             // see if it went over / under
@@ -325,7 +335,9 @@ public static partial class MapObject
             }
 
             if (tmThing.Target is not null
-                && tmThing.Target.Type == thing.Type)
+                && (tmThing.Target.Type == thing.Type
+                    || (tmThing.Target.Type == MobjType.Knight && thing.Type == MobjType.Bruiser)
+                    || (tmThing.Target.Type == MobjType.Bruiser && thing.Type == MobjType.Knight)))
             {
                 // Don't hit same species as originator.
                 if (thing == tmThing.Target)
@@ -346,17 +358,22 @@ public static partial class MapObject
                 return (thing.Flags & MobjFlags.Solid) == 0;
             }
 
-            // damage / explode — P_DamageMobj is DOOM-021b (combat)
+            // damage / explode
+            int damage = ((PRandom() % 8) + 1) * tmThing.Info.Damage;
+            DamageAndPickups.DamageMobj(thing, tmThing, tmThing.Target, damage);
+
+            // don't traverse any more
             return false;
         }
 
-        // check for special pickup
+        // check for special pickup (p_map.c:348-357)
         if ((thing.Flags & MobjFlags.Special) != 0)
         {
             bool solid = (thing.Flags & MobjFlags.Solid) != 0;
             if ((_tmFlags & MobjFlags.Pickup) != 0)
             {
-                // can remove thing — P_TouchSpecialThing is DOOM-021b
+                // can remove thing
+                DamageAndPickups.TouchSpecialThing(thing, tmThing);
             }
             return !solid;
         }
