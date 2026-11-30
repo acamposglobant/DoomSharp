@@ -48,6 +48,12 @@ public sealed class SilkWindowHost : IFramePresenter, IInputSource
     // callback model requires buffering between frames).
     private readonly List<(int Key, bool Down)> _pendingKeys = [];
 
+    // Mouse button state changes, posted as ev_mouse with data1 = the
+    // button bitmask (I_GetEvent ButtonPress/ButtonRelease,
+    // i_video.c:214-240: bit0 = left, bit1 = middle, bit2 = right).
+    private readonly List<int> _pendingMouse = [];
+    private int _mouseButtons;
+
     /// <summary>Creates the host. Call <see cref="Initialize"/> before use.</summary>
     public SilkWindowHost(int scale = 2)
     {
@@ -84,6 +90,20 @@ public sealed class SilkWindowHost : IFramePresenter, IInputSource
         {
             keyboard.KeyDown += (_, key, _) => _pendingKeys.Add((KeyTranslator.XlateKey(Translate(key)), true));
             keyboard.KeyUp += (_, key, _) => _pendingKeys.Add((KeyTranslator.XlateKey(Translate(key)), false));
+        }
+
+        foreach (var mouse in _input.Mice)
+        {
+            mouse.MouseDown += (_, button) =>
+            {
+                _mouseButtons |= MouseBit(button);
+                _pendingMouse.Add(_mouseButtons);
+            };
+            mouse.MouseUp += (_, button) =>
+            {
+                _mouseButtons &= ~MouseBit(button);
+                _pendingMouse.Add(_mouseButtons);
+            };
         }
 
         _gl = GL.GetApi(_window);
@@ -230,7 +250,23 @@ public sealed class SilkWindowHost : IFramePresenter, IInputSource
         }
 
         _pendingKeys.Clear();
+
+        foreach (var buttons in _pendingMouse)
+        {
+            // ev_mouse: data1 = buttons, data2/data3 = motion (none here).
+            queue.PostEvent(new DoomEvent(EventType.Mouse, buttons, 0, 0));
+        }
+
+        _pendingMouse.Clear();
     }
+
+    private static int MouseBit(MouseButton button) => button switch
+    {
+        MouseButton.Left => 1,
+        MouseButton.Middle => 2,
+        MouseButton.Right => 4,
+        _ => 0,
+    };
 
     /// <summary>True once the window has been closed by the user.</summary>
     public bool ShouldClose => _window?.IsClosing ?? false;

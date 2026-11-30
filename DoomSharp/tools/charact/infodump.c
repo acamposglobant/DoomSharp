@@ -91,8 +91,9 @@ int main (void)
         ACTION_LIST
 #undef X
         done:
-        printf("    {\"sprite\":%d,\"frame\":%d,\"tics\":%d,\"action\":\"%s\",\"next\":%d}%s\n",
+        printf("    {\"sprite\":%d,\"frame\":%d,\"tics\":%d,\"action\":\"%s\",\"next\":%d,\"misc1\":%d,\"misc2\":%d}%s\n",
                st->sprite, st->frame, st->tics, action, st->nextstate,
+               (int)st->misc1, (int)st->misc2,
                i + 1 < NUMSTATES ? "," : "");
     }
     printf("  ],\n");

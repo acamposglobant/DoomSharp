@@ -1,4 +1,5 @@
 using Serilog;
+using Serilog.Events;
 
 namespace DoomSharp.Game;
 
@@ -10,13 +11,42 @@ public static class GameTicker
     private static ILogger Log => Serilog.Log.ForContext(typeof(GameTicker));
 
     /// <summary>
-    /// P_Ticker (p_tick.c:140-158) — runs player think, thinkers, and
-    /// advances leveltime. Menu/pause handling is host-side.
+    /// P_Ticker (p_tick.c:130-158) — runs every in-game player's think,
+    /// the thinkers, and advances leveltime. Pause/menu handling is
+    /// host-side; P_UpdateSpecials / P_RespawnSpecials are DOOM-022.
+    /// The host's tic loop also advances gametic (d_net.c TryRunTics),
+    /// which the Revenant tracer reads.
+    /// </summary>
+    public static void Ticker()
+    {
+        if (Log.IsEnabled(LogEventLevel.Verbose))
+        {
+            Log.Verbose("Ticker(leveltime={LevelTime}, gametic={GameTic})", MapObject.LevelTime, GameContext.GameTic);
+        }
+
+        for (int i = 0; i < GameContext.MaxPlayers; i++)
+        {
+            if (GameContext.PlayerInGame[i] && GameContext.Players[i] is { } player)
+            {
+                PlayerTic.PlayerThink(player);
+            }
+        }
+
+        Thinker.RunThinkers(MapObject.ThinkerCap);
+
+        // for par times
+        MapObject.LevelTime++;
+        GameContext.GameTic++;
+    }
+
+    /// <summary>
+    /// Single-player convenience: registers <paramref name="player"/> as
+    /// players[0] and runs one tic.
     /// </summary>
     public static void Ticker(Player player)
     {
-        PlayerTic.PlayerThink(player);
-        Thinker.RunThinkers(MapObject.ThinkerCap);
-        MapObject.LevelTime++;
+        GameContext.Players[0] = player;
+        GameContext.PlayerInGame[0] = true;
+        Ticker();
     }
 }

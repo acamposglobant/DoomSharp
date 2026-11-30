@@ -105,6 +105,7 @@ public sealed class GameplayFixture
     }
 }
 
+[Collection("CombatSerial")]
 public class GameplayTests : IClassFixture<GameplayFixture>
 {
     private readonly GameplayFixture _fx;

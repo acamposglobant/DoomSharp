@@ -47,8 +47,46 @@ public static class MobjType
     public const int Blood = 38;
     public const int TFog = 39;
     public const int IFog = 40;
-    public const int TeleportMan = 40;
+    public const int TeleportMan = 41;      // MT_TELEPORTMAN
     public const int ExtraBfg = 42;
     public const int Inv = 56;              // MT_INV
     public const int Ins = 58;              // MT_INS
+
+    // ---- pickups (mobjinfo indices, verified against info.c) ----
+    public const int Arm1 = 43;         // MT_ARM1
+    public const int Arm2 = 44;         // MT_ARM2
+    public const int Bon1 = 45;         // MT_BON1
+    public const int Bon2 = 46;         // MT_BON2
+    public const int Bkey = 47;         // MT_BKEY
+    public const int Rkey = 48;         // MT_RKEY
+    public const int Ykey = 49;         // MT_YKEY
+    public const int Yskull = 50;       // MT_YSKU
+    public const int Rskull = 51;       // MT_RSKU
+    public const int Bskull = 52;       // MT_BSKU
+    public const int Stim = 53;         // MT_STIM
+    public const int Medi = 54;         // MT_MEDI
+    public const int Soul = 55;         // MT_SOUL
+    public const int Pinv = 56;         // MT_PINV
+    public const int Pstr = 57;         // MT_PSTR
+    public const int Pins = 58;         // MT_PINS
+    public const int Suit = 59;         // MT_SUIT
+    public const int Pmap = 60;         // MT_PMAP
+    public const int Pvis = 61;         // MT_PVIS
+    public const int Mega = 62;         // MT_MEGA
+    public const int Clip = 63;         // MT_CLIP
+    public const int Ammo = 64;         // MT_AMMO (clip box)
+    public const int Rock = 65;         // MT_ROCK
+    public const int Brok = 66;         // MT_BROK (rocket box)
+    public const int Cell = 67;         // MT_CELL
+    public const int Celp = 68;         // MT_CELP (cell box)
+    public const int Shel = 69;         // MT_SHEL
+    public const int Sbox = 70;         // MT_SBOX (shell box)
+    public const int Bpak = 71;         // MT_BPAK (backpack)
+    public const int Bfug = 72;         // MT_BFUG
+    public const int Chaingun = 73;     // MT_CHAINGUN
+    public const int Csaw = 74;         // MT_CSAW
+    public const int Laun = 75;         // MT_LAUN
+    public const int Plas = 76;         // MT_PLAS
+    public const int Shotgun = 77;      // MT_SHOTGUN
+    public const int Shotgun2 = 78;     // MT_SUPERSHOTGUN
 }

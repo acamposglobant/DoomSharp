@@ -11,8 +11,8 @@
 //      Sprite (thing) rendering.
 //      Migration of Legacy/linuxdoom-1.10/r_things.c: R_DrawMaskedColumn
 //      (lives in SegRenderer), R_DrawVisSprite, R_ProjectSprite,
-//      R_AddSprites, R_SortVisSprites, R_DrawSprite, R_DrawMasked.
-//      R_DrawPlayerSprites / R_DrawPSprite are deferred to DOOM-021+.
+//      R_AddSprites, R_SortVisSprites, R_DrawSprite, R_DrawMasked,
+//      R_DrawPSprite, R_DrawPlayerSprites (DOOM-021b).
 //      See docs/adr/ADR-004 for tracing; DOOM-030c plan for the
 //      documented deviations.
 //
@@ -72,6 +72,22 @@ public sealed class SpriteRenderer
     /// <summary>vsprsortedhead order (r_things.c:812) — sorted indices.</summary>
     public readonly int[] SortedOrder = new int[MaxVisSprites];
     public int SortedCount;
+
+    /// <summary>
+    /// The view player's psprites (viewplayer->psprites), supplied by the
+    /// game layer each frame before DrawMasked. Empty when there is no
+    /// view player (camera-only rendering).
+    /// </summary>
+    public readonly List<PspriteDraw> Psprites = new();
+
+    /// <summary>
+    /// viewplayer->mo->subsector->sector index, supplied by the game
+    /// layer each frame; -1 skips R_DrawPlayerSprites.
+    /// </summary>
+    public int ViewSector = -1;
+
+    /// <summary>The vissprite_t avis local of R_DrawPSprite (r_things.c:657).</summary>
+    public readonly VisSprite PspriteVis = new();
 
     /// <summary>spritelights (r_things.c:76).</summary>
     public byte[][] SpriteLights = [];
@@ -646,8 +662,8 @@ public sealed class SpriteRenderer
 
     /// <summary>
     /// R_DrawMasked (r_things.c:978-1005): draw all vissprites back to
-    /// front, then any remaining masked mid textures. Player sprites
-    /// are deferred to DOOM-021+.
+    /// front, then any remaining masked mid textures, then the player
+    /// sprites.
     /// </summary>
     public void DrawMasked(SpriteDef[] sprites)
     {
@@ -672,6 +688,180 @@ public sealed class SpriteRenderer
             }
         }
 
-        // R_DrawPlayerSprites() — deferred to DOOM-021+.
+        DrawPlayerSprites(sprites);
+    }
+
+    // ------------------------------------------------------------------
+    // R_DrawPSprite (r_things.c:644-740)
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// R_DrawPSprite (r_things.c:646-740): project and draw one weapon
+    /// psprite overlay. The psprite state is passed as sprite/frame/sx/sy
+    /// plus the shadow-draw flag (viewplayer->powers[pw_invisibility]
+    /// test, r_things.c:713-714) so Rendering stays independent of Game.
+    /// </summary>
+    public void DrawPSprite(SpriteDef[] sprites, int spriteNum, int frame, int sx, int sy, bool shadowDraw)
+    {
+        if (Log.IsEnabled(LogEventLevel.Verbose))
+        {
+            Log.Verbose("DrawPSprite(sprite={Sprite}, frame={Frame}, sx={Sx}, sy={Sy}, shadow={Shadow})",
+                spriteNum, frame, sx, sy, shadowDraw);
+        }
+
+        // decide which patch to use (RANGECHECK -> fatal, ADR-002)
+        if ((uint)spriteNum >= (uint)sprites.Length)
+        {
+            throw new DoomFatalException($"R_ProjectSprite: invalid sprite number {spriteNum}");
+        }
+
+        var sprdef = sprites[spriteNum];
+        var frameIndex = frame & ThingFrame.FrameMask;
+        if (frameIndex >= sprdef.NumFrames)
+        {
+            throw new DoomFatalException($"R_ProjectSprite: invalid sprite frame {spriteNum} : {frame}");
+        }
+        var sprframe = sprdef.Frames[frameIndex];
+
+        var lump = sprframe.Lump[0];
+        var flip = sprframe.Flip[0] != 0;
+
+        // calculate edges of the shape
+        var tx = sx - 160 * FixedPoint.FracUnit;
+
+        tx -= _textures.SpriteOffset[lump];
+        var x1 = (_view.CenterXFrac + FixedPoint.FixedMul(tx, _view.PspriteScale)) >> FixedPoint.FracBits;
+
+        // off the right side
+        if (x1 > _view.ViewWidth)
+        {
+            return;
+        }
+
+        tx += _textures.SpriteWidth[lump];
+        var x2 = ((_view.CenterXFrac + FixedPoint.FixedMul(tx, _view.PspriteScale)) >> FixedPoint.FracBits) - 1;
+
+        // off the left side
+        if (x2 < 0)
+        {
+            return;
+        }
+
+        // store information in a vissprite
+        var vis = PspriteVis;
+        vis.MobjFlags = 0;
+        vis.TextureMid = (BaseYCenter << FixedPoint.FracBits) + FixedPoint.FracUnit / 2
+                         - (sy - _textures.SpriteTopOffset[lump]);
+        vis.X1 = x1 < 0 ? 0 : x1;
+        vis.X2 = x2 >= _view.ViewWidth ? _view.ViewWidth - 1 : x2;
+        vis.Scale = _view.PspriteScale << RendererMath.DetailShift;
+
+        if (flip)
+        {
+            vis.XIScale = -_view.PspriteIScale;
+            vis.StartFrac = _textures.SpriteWidth[lump] - 1;
+        }
+        else
+        {
+            vis.XIScale = _view.PspriteIScale;
+            vis.StartFrac = 0;
+        }
+
+        if (vis.X1 > x1)
+        {
+            vis.StartFrac += vis.XIScale * (vis.X1 - x1);
+        }
+
+        vis.Patch = lump;
+
+        if (shadowDraw)
+        {
+            // shadow draw
+            vis.Colormap = null;
+        }
+        else if (RendererMath.FixedColormap != null)
+        {
+            // fixed color
+            vis.Colormap = RendererMath.FixedColormap;
+        }
+        else if ((frame & ThingFrame.FullBright) != 0)
+        {
+            // full bright
+            vis.Colormap = ViewSetup.ColormapsGlobal;
+        }
+        else
+        {
+            // local light
+            vis.Colormap = SpriteLights[ViewSetup.MaxLightScale - 1];
+        }
+
+        DrawVisSprite(vis, vis.X1, vis.X2);
+    }
+
+    // ------------------------------------------------------------------
+    // R_DrawPlayerSprites (r_things.c:742-782)
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// R_DrawPlayerSprites (r_things.c:746-778): light level from the
+    /// view player's sector, clip to screen bounds, then draw every
+    /// active psprite. The game layer supplies <see cref="ViewSector"/>
+    /// and <see cref="Psprites"/>; with no view sector (camera-only
+    /// rendering) nothing is drawn.
+    /// </summary>
+    public void DrawPlayerSprites(SpriteDef[] sprites)
+    {
+        if (ViewSector < 0)
+        {
+            return;
+        }
+
+        if (Log.IsEnabled(LogEventLevel.Verbose))
+        {
+            Log.Verbose("DrawPlayerSprites(sector={Sector}, psprites={Count})", ViewSector, Psprites.Count);
+        }
+
+        // get light level
+        var lightnum = (_things.Level.Sectors[ViewSector].LightLevel >> ViewSetup.LightSegShift)
+                       + RendererMath.ExtraLight;
+
+        if (lightnum < 0)
+        {
+            SpriteLights = _view.ScaleLight[0];
+        }
+        else if (lightnum >= ViewSetup.LightLevels)
+        {
+            SpriteLights = _view.ScaleLight[ViewSetup.LightLevels - 1];
+        }
+        else
+        {
+            SpriteLights = _view.ScaleLight[lightnum];
+        }
+
+        // clip to screen bounds
+        // (mfloorclip = screenheightarray; mceilingclip = negonearray)
+        _segs.MFloorClip = 0;
+        _segs.MCeilingClip = 0;
+        _segs.SetClipArrays(_view.ScreenHeightArray, _view.NegOneArray);
+
+        // add all active psprites
+        for (var i = 0; i < Psprites.Count; i++)
+        {
+            var psp = Psprites[i];
+            if (psp.StateIndex >= 0)
+            {
+                var st = InfoTables.States[psp.StateIndex];
+                DrawPSprite(sprites, st.Sprite, st.Frame, psp.Sx, psp.Sy, psp.ShadowDraw);
+            }
+        }
+
+        _segs.ClearClipArrays();
     }
 }
+
+/// <summary>
+/// Psprite draw descriptor supplied by the game layer: pspdef_t
+/// state/sx/sy plus the shadow-draw flag computed from the view
+/// player's invisibility power (r_things.c:713-714).
+/// </summary>
+public sealed record PspriteDraw(int StateIndex, int Sx, int Sy, bool ShadowDraw);

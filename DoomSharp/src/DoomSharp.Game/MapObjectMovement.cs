@@ -1,13 +1,13 @@
 using DoomSharp.Core;
 using DoomSharp.Data;
+using DoomSharp.Platform;
 using DoomSharp.Rendering;
 using Serilog;
 
 namespace DoomSharp.Game;
 
 /// <summary>
-/// Port of p_mobj.c (part 2): P_XYMovement, P_ZMovement, P_MobjThinker,
-/// P_NightmareRespawn, P_SpawnMobj, P_RemoveMobj.
+/// Port of p_mobj.c (part 2): P_XYMovement, P_ZMovement, P_MobjThinker.
 /// </summary>
 public static partial class MapObject
 {
@@ -141,9 +141,13 @@ public static partial class MapObject
                 || (player.Cmd.ForwardMove == 0
                     && player.Cmd.SideMove == 0)))
         {
-            // if in a walking frame, stop moving
-            // (state range check deferred to the combat slice; the C checks
-            //  S_PLAY_RUN1..S_PLAY_RUN4 — player state cycling is 021b)
+            // if in a walking frame, stop moving (p_mobj.c:236-237)
+            if (player is not null
+                && (uint)(player.Mo!.StateIndex - PlayerStates.PlayRun1) < 4)
+            {
+                SetMobjState(player.Mo, PlayerStates.Play);
+            }
+
             mo.MomX = 0;
             mo.MomY = 0;
         }
@@ -209,7 +213,7 @@ public static partial class MapObject
                     // Squat down. Decrease viewheight for a moment after
                     // hitting the ground (hard), and utter appropriate sound.
                     mo.Player.DeltaViewHeight = mo.MomZ >> 3;
-                    // S_StartSound(mo, sfx_oof) — audio hookup in a later slice
+                    GameContext.StartSoundAt(SoundOriginOf(mo), SfxId.Oof);
                 }
                 mo.MomZ = 0;
             }
