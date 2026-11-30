@@ -94,18 +94,17 @@ public enum GameMode
     Indetermined = 4,
 }
 
-/// <summary>vldoor_e door kinds requested by actions (p_spec.h).</summary>
+/// <summary>vldoor_e (p_spec.h:552-561).</summary>
 public enum DoorKind
 {
+    Normal,
+    Close30ThenOpen,
+    Close,
     Open,
+    RaiseIn5Mins,
+    BlazeRaise,
     BlazeOpen,
-}
-
-/// <summary>floor_e floor kinds requested by actions (p_spec.h).</summary>
-public enum FloorKind
-{
-    LowerFloorToLowest,
-    RaiseToTexture,
+    BlazeClose,
 }
 
 /// <summary>
@@ -114,10 +113,8 @@ public enum FloorKind
 /// — DOOM-023). The combat slice calls these exactly where the C calls
 /// <c>P_UseSpecialLine</c>, <c>P_ShootSpecialLine</c>,
 /// <c>P_PlayerInSpecialSector</c>, <c>EV_DoDoor</c>, <c>EV_DoFloor</c>
-/// and <c>G_ExitLevel</c>. Until those slices land the hooks are
-/// explicit no-ops (traced at Verbose, and <see cref="ExitLevelRequested"/>
-/// records a pending level exit) — a documented limitation, not a silent
-/// omission.
+/// and <c>G_ExitLevel</c>. DOOM-022 installs the real implementations
+/// by default (InstallDefaults); the hooks remain overridable for tests.
 /// </summary>
 public static class LevelSpecials
 {
@@ -141,8 +138,35 @@ public static class LevelSpecials
     /// <summary>G_ExitLevel().</summary>
     public static Action? ExitLevel { get; set; }
 
+    /// <summary>G_SecretExitLevel().</summary>
+    public static Action? SecretExitLevel { get; set; }
+
     /// <summary>Set when an action requested G_ExitLevel and no handler was installed.</summary>
     public static bool ExitLevelRequested { get; set; }
+
+    /// <summary>Set when an action requested G_SecretExitLevel and no handler was installed.</summary>
+    public static bool SecretExitRequested { get; set; }
+
+    /// <summary>
+    /// Installs the DOOM-022 implementations behind the hooks (called by
+    /// the App host at level setup; tests may install their own).
+    /// </summary>
+    public static void InstallDefaults()
+    {
+        UseSpecialLine = Switches.UseSpecialLine;
+        ShootSpecialLine = (thing, line) => SectorSpecials.ShootSpecialLine(thing, line);
+        PlayerInSpecialSector = SectorSpecials.PlayerInSpecialSector;
+        DoDoorByTag = (tag, kind) =>
+        {
+            var line = new Line { Tag = (short)tag };
+            Doors.DoDoor(line, kind);
+        };
+        DoFloorByTag = (tag, kind) =>
+        {
+            var line = new Line { Tag = (short)tag };
+            Floors.DoFloor(line, kind);
+        };
+    }
 
     internal static bool CallUseSpecialLine(Mobj thing, Line line, int side)
     {
@@ -194,7 +218,19 @@ public static class LevelSpecials
         ExitLevel();
     }
 
-    /// <summary>Clears all hooks and the pending-exit flag (tests).</summary>
+    internal static void CallSecretExitLevel()
+    {
+        Log.Verbose("SecretExitLevel()");
+        if (SecretExitLevel is null)
+        {
+            SecretExitRequested = true;
+            return;
+        }
+
+        SecretExitLevel();
+    }
+
+    /// <summary>Clears all hooks and the pending-exit flags (tests).</summary>
     public static void Reset()
     {
         UseSpecialLine = null;
@@ -203,6 +239,8 @@ public static class LevelSpecials
         DoDoorByTag = null;
         DoFloorByTag = null;
         ExitLevel = null;
+        SecretExitLevel = null;
         ExitLevelRequested = false;
+        SecretExitRequested = false;
     }
 }

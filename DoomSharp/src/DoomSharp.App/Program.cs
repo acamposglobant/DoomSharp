@@ -195,6 +195,17 @@ foreach (var thing in level.Things)
     MapObject.SpawnMapThing(thing);
 }
 
+// ---- DOOM-022: line & sector specials --------------------------------------
+// P_InitPicAnims (p_spec.c:150-190) and P_InitSwitchList (p_switch.c:60-100)
+// run once at engine init; P_SpawnSpecials (p_spec.c:1239-1362) runs at
+// P_SetupLevel after all things are spawned.
+SectorSpecials.Textures = textures;
+SectorSpecials.Wad = wad;
+SectorSpecials.InitPicAnims();
+Switches.InitSwitchList();
+LevelSpecials.InstallDefaults();
+SectorSpecials.SpawnSpecials();
+
 if (player.Mo is null)
 {
     Console.Error.WriteLine("No player 1 start in E1M1");
@@ -327,6 +338,17 @@ while (!host.ShouldClose)
 
     // P_Ticker: player think + thinkers + leveltime/gametic.
     GameTicker.Ticker();
+
+    // DOOM-022: level exit signaling (G_ExitLevel / G_SecretExitLevel are
+    // DOOM-023 game-flow; the smoke-test host just logs and quits).
+    if (LevelSpecials.ExitLevelRequested || LevelSpecials.SecretExitRequested)
+    {
+        Log.Information(
+            "Level exit requested ({Kind}) — E1M1 traversal complete",
+            LevelSpecials.SecretExitRequested ? "secret exit" : "normal exit");
+        host.Dispose();
+        return 0;
+    }
 
     // Render (DOOM-030 pipeline) from the live player mobj, with the
     // player's fixed colormap / gun-flash extralight and the weapon
