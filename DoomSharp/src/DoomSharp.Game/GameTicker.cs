@@ -12,8 +12,8 @@ public static class GameTicker
 
     /// <summary>
     /// P_Ticker (p_tick.c:130-158) — runs every in-game player's think,
-    /// the thinkers, and advances leveltime. Pause/menu handling is
-    /// host-side; P_UpdateSpecials / P_RespawnSpecials are DOOM-022.
+    /// P_UpdateSpecials, the thinkers, and advances leveltime. Pause/menu
+    /// handling is host-side; P_RespawnSpecials is DOOM-023.
     /// The host's tic loop also advances gametic (d_net.c TryRunTics),
     /// which the Revenant tracer reads.
     /// </summary>
@@ -31,6 +31,10 @@ public static class GameTicker
                 PlayerTic.PlayerThink(player);
             }
         }
+
+        // P_UpdateSpecials (p_tick.c:141): animate planes, scroll walls,
+        // run the button revert timers (DOOM-022).
+        SectorSpecials.UpdateSpecials();
 
         Thinker.RunThinkers(MapObject.ThinkerCap);
 

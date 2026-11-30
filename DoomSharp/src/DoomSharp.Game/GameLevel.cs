@@ -1,5 +1,6 @@
 using DoomSharp.Core;
 using DoomSharp.Data;
+using DoomSharp.Platform;
 using DoomSharp.Rendering;
 using Serilog;
 
@@ -47,6 +48,28 @@ public static class GameLevel
     /// sector is counted once.
     /// </summary>
     public static int[][] SectorLines = [];
+
+    /// <summary>
+    /// sector_t.specialdata — the active door/plat/floor/ceiling thinker
+    /// occupying each sector (null when free). DOOM-022.
+    /// </summary>
+    public static Thinker?[] SectorSpecialData = [];
+
+    /// <summary>
+    /// sector_t.blockbox — per-sector blockmap cell bounds
+    /// [BOXLEFT, BOXRIGHT, BOXTOP, BOXBOTTOM] (p_setup.c:545-551).
+    /// DOOM-022: used by P_ChangeSector.
+    /// </summary>
+    public static int[][] SectorBlockBoxes = [];
+
+    /// <summary>
+    /// sector_t.soundorg — the sector sound origin, the blockmap center
+    /// (p_setup.c:556-557). Angle is unused for sector sounds.
+    /// </summary>
+    public static SoundOrigin[] SectorSoundOrigins = [];
+
+    /// <summary>totalsecret (g_game.c) — secret sectors found at map load.</summary>
+    public static int TotalSecret;
 
     /// <summary>
     /// Initializes the game-side level state (P_SetupLevel-era globals).
@@ -102,6 +125,48 @@ public static class GameLevel
         {
             BlockMapOrgX = BlockMapOrgY = BlockMapWidth = BlockMapHeight = 0;
             BlockLinks = [];
+        }
+
+        // P_GroupLines (p_setup.c:545-557): sector blockbox in blockmap
+        // cells and the sound origin at the blockbox center.
+        SectorSpecialData = new Thinker?[level.Sectors.Length];
+        SectorBlockBoxes = new int[level.Sectors.Length][];
+        SectorSoundOrigins = new SoundOrigin[level.Sectors.Length];
+        for (int i = 0; i < level.Sectors.Length; i++)
+        {
+            int blockLeft = int.MaxValue, blockRight = int.MinValue;
+            int blockTop = int.MinValue, blockBottom = int.MaxValue;
+
+            foreach (int lineIndex in SectorLines[i])
+            {
+                var ld = level.Lines[lineIndex];
+                if (ld.BBox[BBox.Left] < blockLeft) blockLeft = ld.BBox[BBox.Left];
+                if (ld.BBox[BBox.Right] > blockRight) blockRight = ld.BBox[BBox.Right];
+                if (ld.BBox[BBox.Top] > blockTop) blockTop = ld.BBox[BBox.Top];
+                if (ld.BBox[BBox.Bottom] > blockBottom) blockBottom = ld.BBox[BBox.Bottom];
+            }
+
+            // The C stores blockbox in blockmap cell coordinates
+            // ((coord - bmaporgx) >> MAPBLOCKSHIFT); with no blockmap the
+            // sector has no cells and P_ChangeSector iterates nothing.
+            if (BlockMapWidth > 0 && blockLeft != int.MaxValue)
+            {
+                SectorBlockBoxes[i] =
+                [
+                    (blockLeft - BlockMapOrgX) >> MapBlockShift,
+                    (blockRight - BlockMapOrgX) >> MapBlockShift,
+                    (blockTop - BlockMapOrgY) >> MapBlockShift,
+                    (blockBottom - BlockMapOrgY) >> MapBlockShift,
+                ];
+            }
+            else
+            {
+                SectorBlockBoxes[i] = [0, -1, 0, -1];
+            }
+
+            int soundX = (blockRight + blockLeft) / 2;
+            int soundY = (blockTop + blockBottom) / 2;
+            SectorSoundOrigins[i] = new SoundOrigin(soundX, soundY, 0u);
         }
     }
 }

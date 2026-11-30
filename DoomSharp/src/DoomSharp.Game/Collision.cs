@@ -21,6 +21,8 @@ public static partial class MapObject
     /// <summary>tmfloorz exposed for A_Move float logic.</summary>
     public static int TmFloorZValue => _tmFloorZ;
     private static int _tmCeilingZ;
+    /// <summary>tmceilingz exposed for P_ThingHeightClip (DOOM-022).</summary>
+    public static int TmCeilingZValue => _tmCeilingZ;
     private static int _tmDropOffZ;
     internal static bool FloatOk;
     private static readonly Line?[] _spechit = new Line?[8];
@@ -193,8 +195,6 @@ public static partial class MapObject
         SetThingPosition(thing);
 
         // if any special lines were hit, do the effect
-        // (line specials are DOOM-022 scope; the crossed-side check is
-        //  preserved structurally but P_CrossSpecialLine is a no-op here)
         if ((thing.Flags & (MobjFlags.Teleport | MobjFlags.NoClip)) == 0)
         {
             while (_numSpechit-- > 0)
@@ -209,7 +209,7 @@ public static partial class MapObject
                 int oldSide = PointOnLineSide(oldX, oldY, ld);
                 if (side != oldSide && ld.Special != 0)
                 {
-                    // P_CrossSpecialLine — DOOM-022 (line specials)
+                    SectorSpecials.CrossSpecialLine(Array.IndexOf(Level!.Lines, ld), oldSide, thing);
                 }
             }
         }
