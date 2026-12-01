@@ -51,4 +51,12 @@ public static class DoomKeys
     public const int RAlt = 0x80 + 0x38;
 
     public const int LAlt = RAlt;
+
+    // G_BuildTiccmd action keys (m_misc.c:244-254 defaults, NORMALUNIX).
+    public const int Fire = RCtrl;
+    public const int Use = ' ';
+    public const int Strafe = RAlt;
+    public const int Speed = RShift;
+    public const int StrafeLeft = ',';
+    public const int StrafeRight = '.';
 }

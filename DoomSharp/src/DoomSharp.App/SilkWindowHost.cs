@@ -18,6 +18,7 @@
 
 using DoomSharp.Platform;
 using Serilog;
+using System.Drawing;
 using Silk.NET.Input;
 using Silk.NET.OpenGL;
 using Silk.NET.Windowing;
@@ -53,6 +54,15 @@ public sealed class SilkWindowHost : IFramePresenter, IInputSource
     // i_video.c:214-240: bit0 = left, bit1 = middle, bit2 = right).
     private readonly List<int> _pendingMouse = [];
     private int _mouseButtons;
+
+    // DOOM-040c: relative mouse motion and gamepad state, drained by Poll.
+    private readonly List<(int Buttons, int Dx, int Dy)> _pendingMouseMotion = [];
+    private System.Numerics.Vector2 _lastMousePos;
+    private bool _lastMouseValid;
+    private bool _pointerCaptured;
+    private int _joyButtons;
+    private int _joyX;
+    private int _joyY;
 
     /// <summary>Creates the host. Call <see cref="Initialize"/> before use.</summary>
     public SilkWindowHost(int scale = 2)
@@ -103,6 +113,27 @@ public sealed class SilkWindowHost : IFramePresenter, IInputSource
             {
                 _mouseButtons &= ~MouseBit(button);
                 _pendingMouse.Add(_mouseButtons);
+            };
+            // DOOM-040c: relative motion. In raw (captured) mode Silk.NET
+            // reports deltas directly; otherwise compute them from the
+            // previous position (I_GetEvent accumulates motion between
+            // events, i_video.c:194-260).
+            mouse.MouseMove += (_, pos) =>
+            {
+                var dx = (int)pos.X;
+                var dy = (int)pos.Y;
+                if (_pointerCaptured)
+                {
+                    // Raw mode: pos is already the delta.
+                    _pendingMouseMotion.Add((_mouseButtons, dx, dy));
+                }
+                else if (_lastMouseValid)
+                {
+                    _pendingMouseMotion.Add((_mouseButtons, dx - (int)_lastMousePos.X, dy - (int)_lastMousePos.Y));
+                }
+
+                _lastMousePos = pos;
+                _lastMouseValid = true;
             };
         }
 
@@ -258,6 +289,91 @@ public sealed class SilkWindowHost : IFramePresenter, IInputSource
         }
 
         _pendingMouse.Clear();
+
+        // DOOM-040c: relative motion events (one per poll, deltas summed).
+        if (_pendingMouseMotion.Count > 0)
+        {
+            int dx = 0;
+            int dy = 0;
+            foreach (var (_, mx, my) in _pendingMouseMotion)
+            {
+                dx += mx;
+                dy += my;
+            }
+
+            _pendingMouseMotion.Clear();
+            if (dx != 0 || dy != 0)
+            {
+                queue.PostEvent(new DoomEvent(EventType.Mouse, _mouseButtons, dx, dy));
+            }
+        }
+
+        // DOOM-040c: first gamepad, polled per frame (I_GetEvent's
+        // joystick path). Axes are converted to the C's ternary signs
+        // with a small deadzone; buttons to a 4-bit mask.
+        PollGamepad();
+        if (_joyButtons != 0 || _joyX != 0 || _joyY != 0)
+        {
+            queue.PostEvent(new DoomEvent(EventType.Joystick, _joyButtons, _joyX, _joyY));
+        }
+    }
+
+    /// <summary>
+    /// DOOM-040c: pointer capture for gameplay. When captured the OS
+    /// cursor is hidden and locked (raw relative motion); releasing
+    /// restores normal cursor interaction.
+    /// </summary>
+    public void SetPointerCapture(bool captured)
+    {
+        _pointerCaptured = captured;
+        foreach (var mouse in _input?.Mice ?? [])
+        {
+            mouse.Cursor.CursorMode = captured ? CursorMode.Raw : CursorMode.Normal;
+        }
+    }
+
+    private void PollGamepad()
+    {
+        _joyButtons = 0;
+        _joyX = 0;
+        _joyY = 0;
+        var pad = _input?.Gamepads.Count > 0 ? _input.Gamepads[0] : null;
+        if (pad is not { IsConnected: true })
+        {
+            return;
+        }
+
+        for (var i = 0; i < pad.Buttons.Count && i < 4; i++)
+        {
+            if (pad.Buttons[i].Pressed)
+            {
+                _joyButtons |= 1 << i;
+            }
+        }
+
+        // Axes: -1..1 floats → the C's ternary signs with a 0.15 deadzone
+        // (the C reads raw /dev/js ints where any nonzero counts; a real
+        // analog stick needs a deadzone to rest at 0).
+        const float deadzone = 0.15f;
+        var x = pad.Thumbsticks[0].X;
+        var y = pad.Thumbsticks[0].Y;
+        if (x > deadzone)
+        {
+            _joyX = 1;
+        }
+        else if (x < -deadzone)
+        {
+            _joyX = -1;
+        }
+
+        if (y > deadzone)
+        {
+            _joyY = 1;
+        }
+        else if (y < -deadzone)
+        {
+            _joyY = -1;
+        }
     }
 
     private static int MouseBit(MouseButton button) => button switch
