@@ -203,16 +203,29 @@ if (player.Mo is null)
 
 Log.Information("Starting game loop — arrows/WASD move, RShift run, RCtrl/LMB fire, SPACE use, 1-7 weapons, ESC quit");
 
-// ---- input state (gamekeydown[] / mousebuttons[], g_game.c:183-190) -------
+// ---- input state (gamekeydown[], g_game.c:183-190) ------------------------
 var gameKeyDown = new bool[256];
-int mouseButtons = 0;
-int turnHeld = 0;                           // for accelerative turning
 
-// forwardmove[2] / sidemove[2] / angleturn[3] (g_game.c:161-163)
-int[] forwardMove = [0x19, 0x32];
-int[] sideMove = [0x18, 0x28];
-int[] angleTurn = [640, 1280, 320];
-const int SlowTurnTics = 6;
+// DOOM-040c: mouse/joystick bindings and sensitivity (m_misc.c defaults).
+// CLI: --sensitivity N (mouseSensitivity), --novert, --turbo N.
+for (var i = 0; i < args.Length - 1; i++)
+{
+    switch (args[i])
+    {
+        case "--sensitivity" when int.TryParse(args[i + 1], out var sens):
+            GameInput.MouseSensitivity = Math.Clamp(sens, 0, 9);
+            break;
+        case "--novert":
+            GameInput.NoVert = true;
+            break;
+        case "--turbo" when int.TryParse(args[i + 1], out var turbo):
+            GameInput.Turbo = turbo;
+            break;
+    }
+}
+
+GameInput.ApplyTurbo();
+host.SetPointerCapture(true);   // raw relative mouse during gameplay
 
 // ---- main loop ------------------------------------------------------------
 while (!host.ShouldClose)
@@ -220,7 +233,7 @@ while (!host.ShouldClose)
     host.PumpEvents();
     host.Poll(queue);
 
-    // G_Responder (g_game.c:560-575): track key state and mouse buttons.
+    // G_Responder (g_game.c:560-592): key state + mouse/joystick state.
     while (queue.TryPop(out var ev))
     {
         switch (ev.Type)
@@ -245,85 +258,29 @@ while (!host.ShouldClose)
                 break;
 
             case EventType.Mouse:
-                mouseButtons = ev.Data1;
+                GameInput.RespondMouse(ev);
+                break;
+
+            case EventType.Joystick:
+                GameInput.RespondJoystick(ev);
                 break;
         }
     }
 
-    // G_BuildTiccmd (g_game.c:240-350), keyboard + mouse-button subset.
+    // G_BuildTiccmd (g_game.c:240-437): keyboard + mouse + joystick.
     var cmd = player.Cmd;
     cmd.ForwardMove = 0;
     cmd.SideMove = 0;
     cmd.AngleTurn = 0;
     cmd.Buttons = 0;
 
-    bool keyRight = gameKeyDown[DoomKeys.RightArrow] || gameKeyDown['d'];
-    bool keyLeft = gameKeyDown[DoomKeys.LeftArrow] || gameKeyDown['a'];
-    bool keyUp = gameKeyDown[DoomKeys.UpArrow] || gameKeyDown['w'];
-    bool keyDown = gameKeyDown[DoomKeys.DownArrow] || gameKeyDown['s'];
-    int speed = gameKeyDown[DoomKeys.RShift] ? 1 : 0;
+    // WASD aliases on top of the C's arrow-key bindings.
+    gameKeyDown[DoomKeys.RightArrow] |= gameKeyDown['d'];
+    gameKeyDown[DoomKeys.LeftArrow] |= gameKeyDown['a'];
+    gameKeyDown[DoomKeys.UpArrow] |= gameKeyDown['w'];
+    gameKeyDown[DoomKeys.DownArrow] |= gameKeyDown['s'];
 
-    // use two stage accelerative turning on the keyboard
-    if (keyRight || keyLeft)
-    {
-        turnHeld++;
-    }
-    else
-    {
-        turnHeld = 0;
-    }
-    int tspeed = turnHeld < SlowTurnTics ? 2 : speed;
-
-    int forward = 0;
-    int turn = 0;
-
-    if (keyRight)
-    {
-        turn -= angleTurn[tspeed];
-    }
-    if (keyLeft)
-    {
-        turn += angleTurn[tspeed];
-    }
-    if (keyUp)
-    {
-        forward += forwardMove[speed];
-    }
-    if (keyDown)
-    {
-        forward -= forwardMove[speed];
-    }
-
-    // buttons
-    if (gameKeyDown[DoomKeys.RCtrl] || (mouseButtons & 1) != 0)
-    {
-        cmd.Buttons |= TicCmdButtons.Attack;
-    }
-
-    if (gameKeyDown[' '])
-    {
-        cmd.Buttons |= TicCmdButtons.Use;
-    }
-
-    // chainsaw overrides: '1'..'7' select weapons 0..6 (wp_fist..wp_bfg)
-    for (int i = 0; i < WeaponTables.NumWeapons - 1; i++)
-    {
-        if (gameKeyDown['1' + i])
-        {
-            cmd.Buttons |= TicCmdButtons.Change;
-            cmd.Buttons |= (byte)(i << TicCmdButtons.WeaponShift);
-            break;
-        }
-    }
-
-    // sidemove is unused by this keyboard subset (no strafe keys bound);
-    // kept at the C's MAXPLMOVE clamp semantics for forward.
-    int maxPlMove = forwardMove[1];
-    forward = Math.Clamp(forward, -maxPlMove, maxPlMove);
-    _ = sideMove;
-
-    cmd.ForwardMove = (sbyte)forward;
-    cmd.AngleTurn = (short)turn;
+    GameInput.BuildTiccmd(cmd, gameKeyDown, 1);
 
     // P_Ticker: player think + thinkers + leveltime/gametic.
     GameTicker.Ticker();
