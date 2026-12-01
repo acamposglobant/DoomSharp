@@ -44,6 +44,38 @@ public static class GameContext
     /// <summary>consoleplayer (d_main.c).</summary>
     public static int ConsolePlayer { get; set; }
 
+    // ---- DOOM-040d: g_game.c globals ---------------------------------------
+
+    /// <summary>netgame (g_game.c:99) — true in multiplayer (DOOM-040e).</summary>
+    public static bool NetGame { get; set; }
+
+    /// <summary>netdemo (g_game.c:101) — demo recorded in netgame mode.</summary>
+    public static bool NetDemo { get; set; }
+
+    /// <summary>deathmatch (g_game.c:101) — the boolean view.</summary>
+    public static bool DeathMatch { get; set; }
+
+    /// <summary>respawnparm (g_game.c:101) — -respawn CLI flag.</summary>
+    public static bool RespawnParm { get; set; }
+
+    /// <summary>nomonsters (g_game.c:103) — -nomonsters flag.</summary>
+    public static bool NoMonsters { get; set; }
+
+    /// <summary>gameskill (g_game.c:102).</summary>
+    public static SkillKind GameSkill { get; set; } = SkillKind.Medium;
+
+    /// <summary>levelstarttic (g_game.c:105) — gametic at level start.</summary>
+    public static int LevelStartTic { get; set; }
+
+    /// <summary>player_names (d_main.c:66-69).</summary>
+    public static readonly string[] PlayerNames = ["Player 1", "Player 2", "Player 3", "Player 4"];
+
+    /// <summary>
+    /// The WAD directory the game is running from (set by the App host);
+    /// used for W_CheckNumForName-style lookups (e.g. map31 secret check).
+    /// </summary>
+    public static WadDirectory? Wad { get; set; }
+
     /// <summary>MAXPLAYERS (doomdef.h).</summary>
     public const int MaxPlayers = 4;
 

@@ -103,6 +103,11 @@ public static class PlayerStates
     public const int Null = 0;
     public const int LightDone = 1;
 
+    // demon (S_SARG_RUN1..S_SARG_PAIN2, info.h:653-665) — the nightmare
+    // speedup range in G_InitNew (g_game.c:1423).
+    public const int SargRun1 = 476;
+    public const int SargPain2 = 488;
+
     // fist
     public const int Punch = 2;
     public const int PunchDown = 3;

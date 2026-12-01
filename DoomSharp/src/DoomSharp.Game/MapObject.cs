@@ -54,9 +54,10 @@ public static partial class MapObject
     public static int IqueHead;
     public static int IqueTail;
 
-    /// <summary>totalkills / totalitems (g_game.c counters).</summary>
+    /// <summary>totalkills / totalitems / totalsecret (g_game.c:125).</summary>
     public static int TotalKills;
     public static int TotalItems;
+    public static int TotalSecret;
 
     /// <summary>playerstarts (p_mobj.c:717-731).</summary>
     public static readonly MapThing[] PlayerStarts = new MapThing[4];
