@@ -192,4 +192,7 @@ public static class PlayerCheats
 
     /// <summary>CF_NOMOMENTUM — not really a cheat, just a debug aid.</summary>
     public const int NoMomentum = 4;
+
+    /// <summary>CF_WEAPONS — idkfa/idfa: weapons + ammo + armor.</summary>
+    public const int Weapons = 8;
 }

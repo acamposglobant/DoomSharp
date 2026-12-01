@@ -391,4 +391,23 @@ public static class PlayerTic
         int inv = player.Powers[WeaponTables.PwInvisibility];
         return inv > 4 * 32 || (inv & 8) != 0;
     }
+
+    /// <summary>
+    /// G_PlayerFinishLevel (g_game.c:776-792): called when a player
+    /// completes a level — clears powers/cards and visual effects.
+    /// </summary>
+    public static void FinishLevel(Player player)
+    {
+        Array.Clear(player.Powers);
+        Array.Clear(player.Cards);
+        if (player.Mo is { } mo)
+        {
+            mo.Flags &= ~(uint)MobjFlags.Shadow;    // cancel invisibility
+        }
+
+        player.ExtraLight = 0;                      // cancel gun flashes
+        player.FixedColormap = 0;                   // cancel ir goggles
+        player.DamageCount = 0;                     // no palette changes
+        player.BonusCount = 0;
+    }
 }

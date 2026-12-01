@@ -8,14 +8,12 @@
 // published by the Free Software Foundation.
 //
 // DESCRIPTION:
-//      Interactive smoke test: loads doom1.wad (shareware), sets up E1M1
-//      with the DOOM-021 gameplay simulation (things, monsters, weapons,
-//      combat), renders it with the DOOM-030 software renderer and
-//      presents the 320x200 indexed framebuffer through the PLAYPAL/gamma
-//      RGBA converter. Input follows G_BuildTiccmd (g_game.c:240-350):
-//      arrows/WASD move and turn, RShift runs, RCtrl or the left mouse
-//      button fires (BT_ATTACK), SPACE uses (BT_USE), 1-7 change weapon
-//      (BT_CHANGE), ESC quits.
+//      DOOM-040d: D_DoomMain + D_DoomLoop (d_main.c) — the full game
+//      loop: attract sequence (title pages + demo lumps), G_Ticker
+//      state machine (level / intermission / finale / title), menu
+//      system, status bar + HUD, and .lmp demo playback. The game core
+//      (DoomSharp.Game) is headless; this host wires the WAD, renderer,
+//      audio, and window to it.
 //
 //-----------------------------------------------------------------------------
 
@@ -34,11 +32,16 @@ Log.Logger = new LoggerConfiguration()
     .WriteTo.Console(restrictedToMinimumLevel: Serilog.Events.LogEventLevel.Information)
     .CreateLogger();
 
-// ---- argument parsing -----------------------------------------------------
+// ---- argument parsing (D_DoomMain's M_CheckParm block, d_main.c:830-940) ---
 var iwadPath = Environment.GetEnvironmentVariable("DOOMWADDIR") is { } dir
     ? Path.Combine(dir, "doom1.wad")
     : "doom1.wad";
 var scale = 2;
+var warpMap = 0;
+var skill = SkillKind.Medium;
+var playDemo = string.Empty;
+
+var timeDemo = false;
 
 var cliArgs = args.ToList();
 for (var i = 0; i < cliArgs.Count; i++)
@@ -53,17 +56,64 @@ for (var i = 0; i < cliArgs.Count; i++)
         scale = int.Parse(cliArgs[i + 1]);
         i++;
     }
+    else if (cliArgs[i] is "-warp" && i + 1 < cliArgs.Count)
+    {
+        warpMap = int.Parse(cliArgs[i + 1]);
+        i++;
+    }
+    else if (cliArgs[i] is "-skill" && i + 1 < cliArgs.Count)
+    {
+        skill = (SkillKind)(int.Parse(cliArgs[i + 1]) - 1);
+        i++;
+    }
+    else if (cliArgs[i] is "-playdemo" && i + 1 < cliArgs.Count)
+    {
+        playDemo = cliArgs[i + 1];
+        i++;
+    }
+    else if (cliArgs[i] is "-timedemo" && i + 1 < cliArgs.Count)
+    {
+        playDemo = cliArgs[i + 1];
+        timeDemo = true;
+        i++;
+    }
+    else if (cliArgs[i] is "--sensitivity" && i + 1 < cliArgs.Count)
+    {
+        GameInput.MouseSensitivity = Math.Clamp(int.Parse(cliArgs[i + 1]), 0, 9);
+        i++;
+    }
+    else if (cliArgs[i] == "--novert")
+    {
+        GameInput.NoVert = true;
+    }
+    else if (cliArgs[i] is "-turbo" or "--turbo" && i + 1 < cliArgs.Count)
+    {
+        GameInput.Turbo = int.Parse(cliArgs[i + 1]);
+        i++;
+    }
+    else if (cliArgs[i] == "-nomonsters")
+    {
+        GameContext.NoMonsters = true;
+    }
+    else if (cliArgs[i] == "-respawn")
+    {
+        GameContext.RespawnParm = true;
+    }
+    else if (cliArgs[i] == "-fast")
+    {
+        GameContext.FastParm = true;
+    }
 }
 
 if (!File.Exists(iwadPath))
 {
     Console.Error.WriteLine($"IWAD not found: {iwadPath}");
-    Console.Error.WriteLine("Usage: dotnet run --project src/DoomSharp.App -- -iwad <path-to-doom1.wad> [-scale 1..4]");
+    Console.Error.WriteLine("Usage: dotnet run --project src/DoomSharp.App -- -iwad <path-to-doom1.wad> [-scale 1..4] [-warp M] [-skill 1-5] [-playdemo name] [-timedemo name]");
     Console.Error.WriteLine("       (or set DOOMWADDIR to the directory containing doom1.wad)");
     return 1;
 }
 
-// ---- WAD + level load (DOOM-020 loaders) ----------------------------------
+// ---- WAD + renderer setup (DOOM-020/030) ----------------------------------
 using var zone = new ZoneMemory();
 using var wad = new WadDirectory();
 wad.AddFile(iwadPath);
@@ -75,12 +125,6 @@ textures.InitFlats(wad, zone);
 textures.InitSpriteLumps(wad, zone);
 textures.InitColormaps(wad, zone);
 
-var mapLump = wad.GetNumForName("E1M1");
-var level = MapLoaders.LoadLevel(wad, mapLump, zone);
-Log.Information("Loaded E1M1: {Sectors} sectors, {Lines} lines, {Segs} segs",
-    level.Sectors.Length, level.Lines.Length, level.Segs.Length);
-
-// ---- renderer setup (DOOM-030) --------------------------------------------
 Video.Init();
 var view = new ViewSetup(textures);
 view.Colormaps = textures.Colormaps;
@@ -91,19 +135,19 @@ view.ExecuteSetViewSize();
 SpriteDefs.InitSprites(view, wad, InfoTables.SpriteNames);
 SkyRenderer.InitSkyMap();
 
-var scene = new SceneRenderer(wad, level, textures, view);
-
-// ---- platform host (DOOM-040a) --------------------------------------------
-using var host = new SilkWindowHost(scale);
-host.Initialize();
+// The scene is rebuilt per level load (P_SetupLevel rebuilds the BSP).
+SceneRenderer scene = null!;
 
 var playpal = wad.CacheLumpName("PLAYPAL");
 var palette = PaletteConverter.GetPalette(playpal, 0);
 var rgba = new byte[PaletteConverter.ScreenWidth * PaletteConverter.ScreenHeight * 4];
 var queue = new EventQueue();
 
+// ---- platform host (DOOM-040a) --------------------------------------------
+using var host = new SilkWindowHost(scale);
+host.Initialize();
+
 // ---- audio (DOOM-040b) ------------------------------------------------------
-// Live OpenAL output when a device exists; headless fallback otherwise.
 IAudioOutput audioOutput = OpenAlAudioOutput.TryCreate();
 if (!audioOutput.IsLive)
 {
@@ -123,8 +167,7 @@ var soundManager = new SoundManager(
     gameMap: 1);
 soundManager.Init(sfxVolume: 15, musicVolume: 15);
 
-// Pre-cache all SFX data (I_InitSound, i_sound.c:799-813): load each DS*
-// lump, parse the DMX header, pad, and share linked sounds' data.
+// Pre-cache all SFX data (I_InitSound, i_sound.c:799-813).
 for (int i = 1; i < SfxId.NumSfx; i++)
 {
     var sfx = SoundTables.Sfx[i];
@@ -157,93 +200,102 @@ for (int i = 1; i < SfxId.NumSfx; i++)
 var mixBuffer = new short[SoundMixer.BufferSize];
 var listener = new SoundOrigin(0, 0, 0u);
 soundManager.Listener = listener;
-
-// The gameplay layer plays through S_StartSound (DOOM-021b).
 GameContext.Sound = soundManager;
 
-// ---- game simulation (DOOM-021a/b) ----------------------------------------
-// G_InitNew / P_SetupLevel-era init: game-mode globals, the player slot
-// (PST_REBORN so P_SpawnPlayer runs G_PlayerReborn), game-side level
-// state, then spawn all map things (P_SpawnMapThing) including the player
-// (P_SpawnPlayer wires the mobj and sets up the gun psprite).
-if (level.Things.Length == 0)
-{
-    Console.Error.WriteLine("No things found in E1M1");
-    return 1;
-}
-
+// ---- game context (DOOM-021a/b + DOOM-040d) --------------------------------
 GameContext.ResetForNewGame();
-GameContext.GameMode = GameMode.Shareware;
-GameContext.GameEpisode = 1;
-GameContext.GameMap = 1;
-MapObject.GameSkill = SkillKind.Medium;
+GameContext.GameMode = DetectGameMode(wad);
+GameContext.Wad = wad;
 MapObject.PRandom = () => random.PRandom();
-MapObject.LevelTime = 0;
 
 var player = new Player { Index = 0, PlayerState = PlayerState.Reborn };
 GameContext.Players[0] = player;
 GameContext.PlayerInGame[0] = true;
 
-GameLevel.Init(level);
-
-// Resolve skyflatnum the way R_InitSkyMap does (r_sky.c:62-66).
-MapObject.SkyFlatNum = textures.FlatNumForName(wad, "F_SKY1");
-
-Thinker.InitThinkers(ref MapObject.ThinkerCap);
-foreach (var thing in level.Things)
+// ---- DOOM-040d: level loading hook (P_SetupLevel, p_setup.c) ---------------
+void SetupLevel(int episode, int map)
 {
-    MapObject.SpawnMapThing(thing);
+    var mapName = GameContext.GameMode == GameMode.Commercial ? $"MAP{map:00}" : $"E{episode}M{map}";
+
+    var lumpNum = wad.CheckNumForName(mapName);
+    if (lumpNum < 0)
+    {
+        Log.Error("Level {Name} not found in WAD", mapName);
+        return;
+    }
+
+    var level = MapLoaders.LoadLevel(wad, lumpNum, zone);
+    Log.Information("Loaded {Name}: {Sectors} sectors, {Lines} lines",
+        mapName, level.Sectors.Length, level.Lines.Length);
+
+    GameLevel.Init(level);
+    MapObject.SkyFlatNum = textures.FlatNumForName(wad, "F_SKY1");
+    MapObject.TotalKills = MapObject.TotalItems = MapObject.TotalSecret = 0;
+    MapObject.LevelTime = 0;
+
+    Thinker.InitThinkers(ref MapObject.ThinkerCap);
+    foreach (var thing in level.Things)
+    {
+        MapObject.SpawnMapThing(thing);
+    }
+
+    scene = new SceneRenderer(wad, level, textures, view);
+    StatusBar.Start();
+    Hud.Start();
 }
 
-if (player.Mo is null)
+GameLoop.LoadLevelHook = SetupLevel;
+GameLoop.CacheLumpNameHook = name => wad.CacheLumpName(name);
+
+// ---- start the game (D_DoomMain tail: warp/demo/title) ---------------------
+if (timeDemo)
 {
-    Console.Error.WriteLine("No player 1 start in E1M1");
-    return 1;
+    GameLoop.TimeDemo(playDemo);
+}
+else if (playDemo.Length > 0)
+{
+    GameLoop.SingleDemo = true;
+    GameLoop.DeferedPlayDemo(playDemo);
+}
+else if (warpMap > 0)
+{
+    GameLoop.DeferedInitNew(skill, 1, warpMap);
+}
+else
+{
+    GameLoop.StartTitle();
 }
 
-Log.Information("Starting game loop — arrows/WASD move, RShift run, RCtrl/LMB fire, SPACE use, 1-7 weapons, ESC quit");
+Log.Information("Starting D_DoomLoop — ESC = menu, F1 = read-this, arrows/WASD move, RCtrl/LMB fire");
 
 // ---- input state (gamekeydown[], g_game.c:183-190) ------------------------
 var gameKeyDown = new bool[256];
 
-// DOOM-040c: mouse/joystick bindings and sensitivity (m_misc.c defaults).
-// CLI: --sensitivity N (mouseSensitivity), --novert, --turbo N.
-for (var i = 0; i < args.Length - 1; i++)
-{
-    switch (args[i])
-    {
-        case "--sensitivity" when int.TryParse(args[i + 1], out var sens):
-            GameInput.MouseSensitivity = Math.Clamp(sens, 0, 9);
-            break;
-        case "--novert":
-            GameInput.NoVert = true;
-            break;
-        case "--turbo" when int.TryParse(args[i + 1], out var turbo):
-            GameInput.Turbo = turbo;
-            break;
-    }
-}
-
 GameInput.ApplyTurbo();
 host.SetPointerCapture(true);   // raw relative mouse during gameplay
 
-// ---- main loop ------------------------------------------------------------
-while (!host.ShouldClose)
+// ---- main loop (D_DoomLoop, d_main.c:354-410) ------------------------------
+while (!host.ShouldClose && !GameLoop.QuitRequested)
 {
     host.PumpEvents();
     host.Poll(queue);
 
-    // G_Responder (g_game.c:560-592): key state + mouse/joystick state.
+    // G_Responder chain (g_game.c:560-592): menu → cheats → game keys.
     while (queue.TryPop(out var ev))
     {
+        if (Menu.Responder(ev))
+        {
+            continue;
+        }
+
+        if (StatusBar.Responder(ev))
+        {
+            continue;
+        }
+
         switch (ev.Type)
         {
             case EventType.KeyDown:
-                if (ev.Data1 == DoomKeys.Escape)
-                {
-                    host.Dispose();
-                    return 0;
-                }
                 if (ev.Data1 < 256)
                 {
                     gameKeyDown[ev.Data1] = true;
@@ -268,42 +320,57 @@ while (!host.ShouldClose)
     }
 
     // G_BuildTiccmd (g_game.c:240-437): keyboard + mouse + joystick.
-    var cmd = player.Cmd;
-    cmd.ForwardMove = 0;
-    cmd.SideMove = 0;
-    cmd.AngleTurn = 0;
-    cmd.Buttons = 0;
-
-    // WASD aliases on top of the C's arrow-key bindings.
-    gameKeyDown[DoomKeys.RightArrow] |= gameKeyDown['d'];
-    gameKeyDown[DoomKeys.LeftArrow] |= gameKeyDown['a'];
-    gameKeyDown[DoomKeys.UpArrow] |= gameKeyDown['w'];
-    gameKeyDown[DoomKeys.DownArrow] |= gameKeyDown['s'];
-
-    GameInput.BuildTiccmd(cmd, gameKeyDown, 1);
-
-    // P_Ticker: player think + thinkers + leveltime/gametic.
-    GameTicker.Ticker();
-
-    // Render (DOOM-030 pipeline) from the live player mobj, with the
-    // player's fixed colormap / gun-flash extralight and the weapon
-    // psprites (R_DrawPlayerSprites).
-    var mo = player.Mo!;
-    scene.Sprites.ViewSector = mo.SectorIndex;
-    scene.Sprites.Psprites.Clear();
-    bool shadowWeapon = PlayerTic.IsWeaponShadowDrawn(player);
-    foreach (var psp in player.Psprites)
+    var cmdPlayer = GameContext.Players[GameContext.ConsolePlayer];
+    if (cmdPlayer is not null)
     {
-        scene.Sprites.Psprites.Add(new PspriteDraw(psp.StateIndex, psp.Sx, psp.Sy, shadowWeapon));
+        var cmd = cmdPlayer.Cmd;
+        cmd.ForwardMove = 0;
+        cmd.SideMove = 0;
+        cmd.AngleTurn = 0;
+        cmd.Buttons = 0;
+
+        // WASD aliases on top of the C's arrow-key bindings.
+        gameKeyDown[DoomKeys.RightArrow] |= gameKeyDown['d'];
+        gameKeyDown[DoomKeys.LeftArrow] |= gameKeyDown['a'];
+        gameKeyDown[DoomKeys.UpArrow] |= gameKeyDown['w'];
+        gameKeyDown[DoomKeys.DownArrow] |= gameKeyDown['s'];
+
+        GameInput.BuildTiccmd(cmd, gameKeyDown, 1);
     }
 
-    scene.RenderPlayerView(mo.X, mo.Y, player.ViewZ, mo.Angle, SpriteDefs.Sprites,
-        player.FixedColormap, player.ExtraLight);
+    // G_Ticker (g_game.c:617-760): the full state machine.
+    GameLoop.Ticker();
+
+    // D_Display (d_main.c:193-350): draw by gamestate.
+    var mo = player.Mo;
+    if (GameLoop.GameState == GameState.Level && mo is not null)
+    {
+        scene.Sprites.ViewSector = mo.SectorIndex;
+        scene.Sprites.Psprites.Clear();
+        bool shadowWeapon = PlayerTic.IsWeaponShadowDrawn(player);
+        foreach (var psp in player.Psprites)
+        {
+            scene.Sprites.Psprites.Add(new PspriteDraw(psp.StateIndex, psp.Sx, psp.Sy, shadowWeapon));
+        }
+
+        scene.RenderPlayerView(mo.X, mo.Y, player.ViewZ, mo.Angle, SpriteDefs.Sprites,
+            player.FixedColormap, player.ExtraLight);
+    }
+    else
+    {
+        // Non-level states: the intermission/finale/title art screens are
+        // drawn by the renderer in a later slice; clear to black for now.
+        Array.Fill(Video.Screens[0], (byte)0);
+    }
 
     // Audio: refresh listener, mix one 512-frame block, submit to device.
-    listener = new SoundOrigin(mo.X, mo.Y, mo.Angle);
-    soundManager.Listener = listener;
-    soundManager.UpdateSounds(listener);
+    if (mo is not null)
+    {
+        listener = new SoundOrigin(mo.X, mo.Y, mo.Angle);
+        soundManager.Listener = listener;
+        soundManager.UpdateSounds(listener);
+    }
+
     mixer.UpdateSound(mixBuffer);
     audioOutput.Submit(mixBuffer);
 
@@ -313,3 +380,22 @@ while (!host.ShouldClose)
 }
 
 return 0;
+
+// ---- helpers ---------------------------------------------------------------
+
+/// <summary>DetectGameMode (d_main.c:560-660): shareware/registered/
+/// retail/commercial from the IWAD's lumps.</summary>
+static GameMode DetectGameMode(WadDirectory wad)
+{
+    if (wad.CheckNumForName("map01") >= 0)
+    {
+        return GameMode.Commercial;     // DOOM II
+    }
+
+    if (wad.CheckNumForName("e4m1") >= 0)
+    {
+        return GameMode.Retail;
+    }
+
+    return wad.CheckNumForName("e3m1") >= 0 ? GameMode.Registered : GameMode.Shareware;
+}
